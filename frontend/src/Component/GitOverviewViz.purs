@@ -121,7 +121,7 @@ render state =
       -- Registry dependencies
       , if not (Array.null registry) then
           HH.div [ HP.style "margin-bottom: 24px;" ]
-            [ sectionHeader "Registry" (Array.length registry) "Published packages from the PureScript registry"
+            [ sectionHeader "Registry" (Array.length registry) "Published packages from the package registry (PureScript registry / Hackage)"
             , HH.div [ HP.style "display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 6px;" ]
                 (Array.sortBy (\a b -> compare a.name b.name) registry <#> renderRegistryCard)
             ]

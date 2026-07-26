@@ -250,7 +250,7 @@ render state =
         ]
         ( [ statsCard (show state.stats.workspaceCount) "Workspace" "Your code"
               "hsl(40, 85%, 60%)"
-          , statsCard (show state.stats.directCount) "Direct Dependencies" "Declared in spago.yaml"
+          , statsCard (show state.stats.directCount) "Direct Dependencies" "Declared by your workspace"
               "hsl(210, 65%, 50%)"
           , statsCard (show state.stats.transitiveCount) "Transitive" "Pulled in by deps"
               "hsl(210, 15%, 65%)"
