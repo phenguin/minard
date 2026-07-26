@@ -5,6 +5,7 @@ pub mod hiedb;
 pub mod hoogle;
 pub mod pipeline;
 pub mod plan;
+pub mod registry;
 pub mod source;
 
 use std::path::{Path, PathBuf};

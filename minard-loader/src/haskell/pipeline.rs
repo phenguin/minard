@@ -614,6 +614,65 @@ impl HsLoadPipeline {
         stats.child_declarations_loaded = all_children.len();
         append_reexports(conn, &all_reexports)?;
 
+        // ---- Phase 6r: registry package enrichment ----
+        // Module lists + metadata for Hackage/boot packages, from the cabal
+        // store's package.db conf files and `ghc-pkg dump --global`.
+        progress.set_message("Enriching registry packages...");
+        {
+            let installed = super::registry::collect_installed_packages(&plan.compiler_id);
+            if self.verbose {
+                eprintln!(
+                    "registry: {} installed packages visible for {}",
+                    installed.len(),
+                    plan.compiler_id
+                );
+            }
+            let mut reg_modules: Vec<Module> = Vec::new();
+            let mut update_meta = conn.prepare(
+                "UPDATE package_versions SET
+                    description = COALESCE(description, ?),
+                    license = COALESCE(license, ?),
+                    repository = COALESCE(repository, ?)
+                 WHERE id = ?",
+            )?;
+            for pv in &package_versions {
+                if pv.source != "registry" {
+                    continue;
+                }
+                let Some(&pkg_id) = pkg_id_map.get(&(pv.name.clone(), pv.version.clone())) else {
+                    continue;
+                };
+                if !packages_to_load.contains(&pkg_id) {
+                    continue; // already enriched by an earlier load
+                }
+                let Some(meta) = installed.get(&(pv.name.clone(), pv.version.clone())) else {
+                    continue;
+                };
+                update_meta.execute(params![
+                    meta.synopsis,
+                    meta.license,
+                    meta.homepage,
+                    pkg_id
+                ])?;
+                for m in &meta.exposed_modules {
+                    let ns_id = get_or_create_namespace(conn, m, &mut next_ns_id)?;
+                    reg_modules.push(Module {
+                        id: self.id_gen.next_module_id(),
+                        package_version_id: pkg_id,
+                        namespace_id: Some(ns_id),
+                        name: m.clone(),
+                        path: None,
+                        comments: None,
+                        loc: None,
+                    });
+                }
+                stats.registry_packages_loaded += 1;
+            }
+            self.id_gen.set_namespace_counter(next_ns_id - 1);
+            append_modules(conn, &reg_modules)?;
+            stats.registry_modules_loaded = reg_modules.len();
+        }
+
         // ---- Phase 6b: entry points (Main modules) ----
         progress.set_message("Detecting app entry points...");
         let _ = conn.execute(

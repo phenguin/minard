@@ -9,6 +9,8 @@ use crate::error::{LoaderError, Result};
 
 #[derive(Debug, Deserialize)]
 pub struct PlanJson {
+    #[serde(rename = "compiler-id", default)]
+    pub compiler_id: String, // "ghc-9.12.4"
     #[serde(rename = "install-plan")]
     pub install_plan: Vec<PlanUnit>,
 }
