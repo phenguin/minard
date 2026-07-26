@@ -171,10 +171,14 @@ and explore. Workspace "packages" are cabal components (`lib:foo`, `exe:bar`,
 attributed by declaration-span containment; git, metrics, topological layers,
 and annotations work exactly as for PureScript.
 
-Known v1 gaps: Hackage dependency packages carry no module lists (the
-dependency views need only the package graph), record fields are not emitted
-as child declarations, and snapshot-from-commit requires the worktree to be
-built + indexed manually first.
+Registry (Hackage + GHC boot) packages are enriched with exposed-module
+lists, license, synopsis, and homepage from the cabal store's `package.db`
+and `ghc-pkg dump --global` — no compilation of dependencies needed.
+
+Known v1 gaps: dependency packages carry module lists but not per-declaration
+detail (PureScript gets those from its compiled `output/`), record fields are
+not emitted as child declarations, and snapshot-from-commit requires the
+worktree to be built + indexed manually first.
 
 ### Static Deploy (GH Pages / minard.app)
 
