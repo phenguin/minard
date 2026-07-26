@@ -110,9 +110,14 @@ fn find_newest_plan(root: &Path) -> Option<PathBuf> {
 }
 
 /// Hoogle txt files from haddock output under dist-newstyle (bounded walk:
-/// only descend into `doc/html` subtrees).
+/// only descend into `doc/html` subtrees). A component's docs can exist in
+/// several build variants (e.g. the default and `noopt` — plain
+/// `cabal haddock` writes the latter); keep only the freshest variant per
+/// logical doc file, or a stale variant silently wins.
 fn find_hoogle_txts(root: &Path) -> Vec<PathBuf> {
-    let mut txts = Vec::new();
+    use std::collections::HashMap;
+    // logical key (path with variant dirs removed) -> (mtime, path)
+    let mut best: HashMap<PathBuf, (std::time::SystemTime, PathBuf)> = HashMap::new();
     if let Ok(entries) = std::fs::read_dir(root) {
         for e in entries.filter_map(|e| e.ok()) {
             let name = e.file_name();
@@ -136,13 +141,25 @@ fn find_hoogle_txts(root: &Path) -> Vec<PathBuf> {
                 let p = entry.path();
                 if p.extension().map_or(false, |x| x == "txt")
                     && p.components().any(|c| c.as_os_str() == "html")
-                    && !p.components().any(|c| c.as_os_str() == "noopt")
                 {
-                    txts.push(p.to_path_buf());
+                    let key: PathBuf = p
+                        .components()
+                        .filter(|c| c.as_os_str() != "noopt" && c.as_os_str() != "opt")
+                        .collect();
+                    let mtime = std::fs::metadata(p)
+                        .and_then(|m| m.modified())
+                        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                    match best.get(&key) {
+                        Some((t, _)) if *t >= mtime => {}
+                        _ => {
+                            best.insert(key, (mtime, p.to_path_buf()));
+                        }
+                    }
                 }
             }
         }
     }
+    let mut txts: Vec<PathBuf> = best.into_values().map(|(_, p)| p).collect();
     txts.sort();
     txts.dedup();
     txts
