@@ -292,8 +292,20 @@ pub fn collect_git_data(
     project_id: i64,
     package_version_id: i64,
 ) -> Result<(usize, usize)> {
+    collect_git_data_with_pathspec(conn, project_path, project_id, package_version_id, Some("src/"))
+}
+
+/// As collect_git_data, with an explicit git pathspec (None = whole repo —
+/// used for Haskell workspaces whose sources live outside `src/`).
+pub fn collect_git_data_with_pathspec(
+    conn: &Connection,
+    project_path: &Path,
+    project_id: i64,
+    package_version_id: i64,
+    pathspec: Option<&str>,
+) -> Result<(usize, usize)> {
     // Get recent commits (last 100)
-    let commits = get_recent_commits(project_path, 100);
+    let commits = get_recent_commits(project_path, 100, pathspec);
     if commits.is_empty() {
         return Ok((0, 0));
     }
@@ -392,19 +404,23 @@ pub fn collect_git_data(
 }
 
 /// Get recent commits from a git repository
-fn get_recent_commits(path: &Path, limit: usize) -> Vec<CommitInfo> {
+fn get_recent_commits(path: &Path, limit: usize, pathspec: Option<&str>) -> Vec<CommitInfo> {
     let mut commits = Vec::new();
 
     // Get commit info with files changed
+    let limit_arg = format!("-{}", limit);
+    let mut args = vec![
+        "log",
+        limit_arg.as_str(),
+        "--pretty=format:%H|%at|%ai|%an|%s",
+        "--name-only",
+    ];
+    if let Some(spec) = pathspec {
+        args.push("--");
+        args.push(spec);
+    }
     let output = Command::new("git")
-        .args([
-            "log",
-            &format!("-{}", limit),
-            "--pretty=format:%H|%at|%ai|%an|%s",
-            "--name-only",
-            "--",
-            "src/",
-        ])
+        .args(&args)
         .current_dir(path)
         .output();
 
@@ -462,7 +478,7 @@ pub fn update_module_metrics(conn: &Connection, package_version_id: i64) -> Resu
             m.id,
             COUNT(DISTINCT c.id),
             COUNT(DISTINCT c.author),
-            json_group_array(DISTINCT c.author)
+            to_json(array_agg(DISTINCT c.author) FILTER (c.author IS NOT NULL))
         FROM modules m
         LEFT JOIN module_commits mc ON mc.module_id = m.id
         LEFT JOIN commits c ON c.id = mc.commit_id
