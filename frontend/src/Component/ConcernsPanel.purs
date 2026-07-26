@@ -200,9 +200,9 @@ callPatternGroups calls =
       sb <- Map.lookup b calleeSets
       pure (Set.intersection sa' sb)
 
-    -- adjacency: callers sharing >= 3 callees (2 links everything in a
-    -- dense module into one blob)
-    linked a b = Set.size (sharedOf a b) >= 3
+    -- adjacency: callers sharing >= 2 callees; the size cap below drops
+    -- the degenerate whole-module blob dense modules produce
+    linked a b = Set.size (sharedOf a b) >= 2
 
     -- connected components by repeated expansion
     component :: Set String -> Set String
