@@ -358,6 +358,7 @@ renderFullCell state cell =
       HH.div baseProps
         [ blameIndicator
         , HH.div [ HP.prop (PropName "innerHTML") html ] []
+        , renderDocComment cell.comments
         , editorLink
         ]
     Nothing ->
@@ -366,8 +367,28 @@ renderFullCell state cell =
         , HH.div
             [ HP.style "font-size:11px; color:#333; font-family:'Fira Code','SF Mono',monospace;" ]
             [ HH.text (cell.name <> if cell.sig == "" then "" else " :: " <> cell.sig) ]
+        , renderDocComment cell.comments
         , editorLink
         ]
+
+-- | Haddock doc line under a signature card: first sentence, full on hover.
+renderDocComment :: forall m. Maybe String -> H.ComponentHTML Action () m
+renderDocComment = case _ of
+  Just doc | doc /= "" ->
+    HH.div
+      [ HP.style "margin-top:5px; font-size:10.5px; line-height:1.45; color:#6b6558; font-family: system-ui, sans-serif; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;"
+      , HP.title doc
+      ]
+      [ HH.text (firstSentence doc) ]
+  _ -> HH.text ""
+
+-- | Leading sentence of a doc comment, flattened to one line.
+firstSentence :: String -> String
+firstSentence doc =
+  let flat = String.trim (String.replaceAll (String.Pattern "\n") (String.Replacement " ") doc)
+  in case String.indexOf (String.Pattern ". ") flat of
+       Just i -> String.take (i + 1) flat
+       Nothing -> if String.length flat > 160 then String.take 160 flat <> "…" else flat
 
 -- | Small colored indicator showing blame age for a declaration
 renderBlameIndicator :: forall m. State -> MSM.MeasuredCell -> H.ComponentHTML Action () m

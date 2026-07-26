@@ -17,7 +17,7 @@ import Prelude
 import Data.Array as Array
 import Data.Either (Either(..))
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.Set as Set
 import Data.String as String
 import Data.Tuple (Tuple(..))
@@ -31,6 +31,7 @@ import Halogen.HTML.Events as HE
 import Halogen.HTML.Properties as HP
 
 import CE2.Data.Loader as Loader
+import CE2.Viz.DeclarationArcDiagram as ArcDiagram
 import CE2.Viz.DOMHelpers (scrollChildIntoView)
 import CE2.Viz.ModuleTreemapEnriched (kindColor)
 import CE2.Viz.SignatureTree as SigTree
@@ -293,7 +294,7 @@ renderUsageGraph input usage highlightSet =
       , HE.onClick \_ -> ClickSibling decl.name
       , HE.onMouseEnter \_ -> HoverSibling (Just decl.name)
       , HE.onMouseLeave \_ -> HoverSibling Nothing
-      , HP.title decl.name
+      , HP.title (decl.name <> maybe "" (\d -> "\n\n" <> d) decl.comments)
       ]
       [ HH.div
           [ HP.style "display: flex; align-items: center; gap: 5px;" ]
@@ -483,10 +484,7 @@ isEffectful :: Loader.UsageNode -> Boolean
 isEffectful node = isEffectfulSig node.typeSignature
 
 isEffectfulSig :: Maybe String -> Boolean
-isEffectfulSig = case _ of
-  Just sig -> String.contains (String.Pattern "Effect") sig
-           || String.contains (String.Pattern "Aff") sig
-  Nothing -> false
+isEffectfulSig = ArcDiagram.isEffectful
 
 renderSigletHtml :: Loader.UsageNode -> Maybe String
 renderSigletHtml node = do

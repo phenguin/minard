@@ -625,7 +625,7 @@ searchAll db rawQuery = do
         SELECT 'package' as entity_type, pv.id, pv.name, NULL as kind, NULL as type_signature,
                NULL as module_name, pv.name as package_name, pv.version as package_version
         FROM package_versions pv
-        WHERE EXISTS (SELECT 1 FROM snapshot_packages sp WHERE sp.package_version_id = pv.id)
+        WHERE EXISTS (SELECT 1 FROM snapshot_packages sp WHERE sp.package_version_id = pv.id AND sp.snapshot_id IN (SELECT MAX(id) FROM snapshots GROUP BY project_id))
           AND pv.name LIKE ?
         ORDER BY CASE WHEN pv.name LIKE ? THEN 0 ELSE 1 END, pv.name
         LIMIT 12
@@ -638,6 +638,7 @@ searchAll db rawQuery = do
         FROM modules m
         JOIN package_versions pv ON m.package_version_id = pv.id
         WHERE m.name LIKE ?
+          AND EXISTS (SELECT 1 FROM snapshot_packages sp2 WHERE sp2.package_version_id = pv.id AND sp2.snapshot_id IN (SELECT MAX(id) FROM snapshots GROUP BY project_id))
         ORDER BY CASE WHEN m.name LIKE ? THEN 0 ELSE 1 END, m.name
         LIMIT 12
       """ [unsafeToForeign searchPattern, unsafeToForeign prefixPattern]
@@ -650,6 +651,7 @@ searchAll db rawQuery = do
         JOIN modules m ON d.module_id = m.id
         JOIN package_versions pv ON m.package_version_id = pv.id
         WHERE d.kind = 'type_class' AND d.name LIKE ?
+          AND EXISTS (SELECT 1 FROM snapshot_packages sp2 WHERE sp2.package_version_id = pv.id AND sp2.snapshot_id IN (SELECT MAX(id) FROM snapshots GROUP BY project_id))
         ORDER BY CASE WHEN d.name LIKE ? THEN 0 ELSE 1 END, d.name
         LIMIT 12
       """ [unsafeToForeign searchPattern, unsafeToForeign prefixPattern]
@@ -662,6 +664,7 @@ searchAll db rawQuery = do
         JOIN modules m ON d.module_id = m.id
         JOIN package_versions pv ON m.package_version_id = pv.id
         WHERE d.type_signature LIKE ?
+          AND EXISTS (SELECT 1 FROM snapshot_packages sp2 WHERE sp2.package_version_id = pv.id AND sp2.snapshot_id IN (SELECT MAX(id) FROM snapshots GROUP BY project_id))
         ORDER BY d.name
         LIMIT 12
       """ [unsafeToForeign searchPattern]
@@ -674,7 +677,8 @@ searchAll db rawQuery = do
           FROM declarations d
           JOIN modules m ON d.module_id = m.id
           JOIN package_versions pv ON m.package_version_id = pv.id
-          WHERE d.name LIKE ? OR d.type_signature LIKE ?
+          WHERE (d.name LIKE ? OR d.type_signature LIKE ?)
+            AND EXISTS (SELECT 1 FROM snapshot_packages sp2 WHERE sp2.package_version_id = pv.id AND sp2.snapshot_id IN (SELECT MAX(id) FROM snapshots GROUP BY project_id))
           ORDER BY CASE WHEN d.name LIKE ? THEN 0 ELSE 1 END, d.name
           LIMIT 6
         )
@@ -685,6 +689,7 @@ searchAll db rawQuery = do
           FROM modules m
           JOIN package_versions pv ON m.package_version_id = pv.id
           WHERE m.name LIKE ?
+            AND EXISTS (SELECT 1 FROM snapshot_packages sp2 WHERE sp2.package_version_id = pv.id AND sp2.snapshot_id IN (SELECT MAX(id) FROM snapshots GROUP BY project_id))
           ORDER BY CASE WHEN m.name LIKE ? THEN 0 ELSE 1 END, m.name
           LIMIT 3
         )
@@ -693,7 +698,7 @@ searchAll db rawQuery = do
           SELECT 'package' as entity_type, pv.id, pv.name, NULL as kind, NULL as type_signature,
                  NULL as module_name, pv.name as package_name, pv.version as package_version
           FROM package_versions pv
-          WHERE EXISTS (SELECT 1 FROM snapshot_packages sp WHERE sp.package_version_id = pv.id)
+          WHERE EXISTS (SELECT 1 FROM snapshot_packages sp WHERE sp.package_version_id = pv.id AND sp.snapshot_id IN (SELECT MAX(id) FROM snapshots GROUP BY project_id))
             AND pv.name LIKE ?
           ORDER BY CASE WHEN pv.name LIKE ? THEN 0 ELSE 1 END, pv.name
           LIMIT 3
@@ -845,7 +850,7 @@ getModuleDeclarationStats db = do
     FROM modules m
     JOIN package_versions pv ON m.package_version_id = pv.id
     JOIN declarations d ON d.module_id = m.id
-    WHERE EXISTS (SELECT 1 FROM snapshot_packages sp WHERE sp.package_version_id = pv.id)
+    WHERE EXISTS (SELECT 1 FROM snapshot_packages sp WHERE sp.package_version_id = pv.id AND sp.snapshot_id IN (SELECT MAX(id) FROM snapshots GROUP BY project_id))
     GROUP BY m.id, d.kind
     ORDER BY m.id, d.kind
   """
@@ -873,7 +878,7 @@ getModuleStructuralComplexity db = do
     WITH best_versions AS (
       SELECT pv.id as pv_id
       FROM package_versions pv
-      WHERE EXISTS (SELECT 1 FROM snapshot_packages sp WHERE sp.package_version_id = pv.id)
+      WHERE EXISTS (SELECT 1 FROM snapshot_packages sp WHERE sp.package_version_id = pv.id AND sp.snapshot_id IN (SELECT MAX(id) FROM snapshots GROUP BY project_id))
     ),
     module_decl_counts AS (
       SELECT m.id as module_id, m.name as module_name,
@@ -1120,12 +1125,22 @@ foreign import buildDeclarationUsageJson :: Fn3 (Array Foreign) (Array Foreign) 
 -- | Get current git working tree status
 -- | Returns: { modified: [moduleName], staged: [moduleName], untracked: [moduleName] }
 -- | This is a live query - runs git status and maps paths to module names
-getGitStatus :: Aff Response
-getGitStatus = do
-  json <- liftEffect (getGitStatusJson (toNullable Nothing))
+getGitStatus :: Database -> Aff Response
+getGitStatus db = do
+  -- Run git in the default project's repo (a loaded external workspace has
+  -- its own history); "." / NULL falls back to the server checkout.
+  rows <- queryAll db """
+    SELECT COALESCE(repo_path, '.') AS repo_path FROM projects
+    WHERE id = (SELECT MIN(id) FROM projects)
+  """
+  let repoPath = case rows of
+        [ row ] -> getRepoPathField row
+        _ -> "."
+  json <- liftEffect (getGitStatusJson (toNullable (Just repoPath)))
   ok' jsonHeaders json
 
 foreign import getGitStatusJson :: Nullable String -> Effect String
+foreign import getRepoPathField :: Foreign -> String
 
 -- =============================================================================
 -- GET /api/v2/module-source?module=<name>
@@ -1254,7 +1269,7 @@ getNamespacePackages db = do
     FROM module_namespaces ns
     JOIN modules m ON m.namespace_id = ns.id
     JOIN package_versions pv ON m.package_version_id = pv.id
-    WHERE EXISTS (SELECT 1 FROM snapshot_packages sp WHERE sp.package_version_id = pv.id)
+    WHERE EXISTS (SELECT 1 FROM snapshot_packages sp WHERE sp.package_version_id = pv.id AND sp.snapshot_id IN (SELECT MAX(id) FROM snapshots GROUP BY project_id))
     GROUP BY ns.id, pv.id, pv.name
     ORDER BY ns.id, module_count DESC
   """

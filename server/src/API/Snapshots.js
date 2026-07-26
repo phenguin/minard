@@ -9,10 +9,30 @@ import { resolve } from 'node:path';
 // Git Commit Log
 // =============================================================================
 
+// Resolve the git working directory for a project: its repo_path when it is
+// a real path, else the server's own checkout (legacy behavior).
+const resolveRepoCwd = (repoPath) =>
+  repoPath && repoPath !== '.' && repoPath !== ''
+    ? repoPath
+    : process.cwd().replace(/\/server$/, '');
+
+// Language-neutral path -> module-name derivation: drop leading
+// source-directory segments (they start lowercase: src/, src-core/, app/x/)
+// and dot-join the PascalCase tail. Works for .purs and .hs layouts.
+const deriveModuleFromPath = (filePath) => {
+  if (!/\.(purs|hs)$/.test(filePath)) return null;
+  const segments = filePath.replace(/\.(purs|hs)$/, '').split('/');
+  let start = 0;
+  while (start < segments.length - 1 && !/^[A-Z]/.test(segments[start])) start++;
+  if (!/^[A-Z]/.test(segments[start])) return null;
+  return segments.slice(start).join('.');
+};
+
 // Get recent git commits with branch/tag decorations, annotated with
 // which commits already have snapshots loaded.
-// getGitLogWithSnapshots :: EffectFn3 Int Int (Array Foreign) String
-export const getGitLogWithSnapshots = (count, offset, snapshotRows) => {
+// getGitLogWithSnapshots :: EffectFn4 String Int Int (Array Foreign) String
+export const getGitLogWithSnapshots = (repoPath, count, offset, snapshotRows) => {
+  const cwd = resolveRepoCwd(repoPath);
   // Build set of hashes that have snapshots
   const snapshotHashes = new Set();
   for (const row of (snapshotRows || [])) {
@@ -24,7 +44,7 @@ export const getGitLogWithSnapshots = (count, offset, snapshotRows) => {
     const format = '%H%x00%s%x00%an%x00%aI%x00%ar%x00%D';
     const output = execSync(
       `git log --format='${format}' -${count} --skip=${offset}`,
-      { encoding: 'utf8', timeout: 5000 }
+      { encoding: 'utf8', timeout: 5000, cwd }
     );
 
     // Check if there are more commits beyond this page
@@ -32,7 +52,7 @@ export const getGitLogWithSnapshots = (count, offset, snapshotRows) => {
     try {
       const nextOutput = execSync(
         `git log --format='%H' -1 --skip=${offset + count}`,
-        { encoding: 'utf8', timeout: 2000 }
+        { encoding: 'utf8', timeout: 2000, cwd }
       ).trim();
       hasMore = nextOutput.length > 0;
     } catch (_) {
@@ -84,10 +104,11 @@ function sanitizeRefName(ref) {
 }
 
 // Resolve ref to full commit hash
-// resolveRef :: String -> Effect String
-export const resolveRef = (ref) => () => {
+// resolveRef :: EffectFn2 String String String  (repoPath, ref)
+export const resolveRef = (repoPath, ref) => {
   try {
-    return execSync(`git rev-parse "${ref}"`, { encoding: 'utf8', timeout: 5000 }).trim();
+    const cwd = resolveRepoCwd(repoPath);
+    return execSync(`git rev-parse "${ref}"`, { encoding: 'utf8', timeout: 5000, cwd }).trim();
   } catch (_) {
     return '';
   }
@@ -132,13 +153,25 @@ export const createWorktree = (hash, projectRoot) => {
 // Check if compiled output exists in a worktree
 // hasCompiledOutput :: String -> Effect Boolean
 export const hasCompiledOutput = (path) => () => {
-  return existsSync(resolve(path, 'output'));
+  // PureScript: compiled output/. Haskell: a hiedb index over .hie files.
+  return existsSync(resolve(path, 'output'))
+    || existsSync(resolve(path, '.hie', 'index.hiedb'));
 };
 
-// Run spago build in a worktree. Returns JSON result.
+// Run a build in a worktree (spago for PureScript). Returns JSON result.
+// Haskell worktrees are not auto-built: a cabal build + hiedb index is too
+// heavy to run implicitly — report an honest error instead.
 // buildInWorktree :: String -> Effect String
 export const buildInWorktree = (worktreePath) => () => {
   const start = Date.now();
+  const isHaskell = existsSync(resolve(worktreePath, 'cabal.project'));
+  if (isHaskell) {
+    return JSON.stringify({
+      success: false,
+      error: 'Haskell worktree has no .hie/index.hiedb. Build it first: cabal build (with -fwrite-ide-info) and `hiedb -D .hie/index.hiedb index .hie` in ' + worktreePath,
+      elapsedMs: Date.now() - start
+    });
+  }
   try {
     execSync('spago build', {
       cwd: worktreePath,
@@ -274,30 +307,42 @@ export const getJsonField = (jsonStr, field) => {
 // Commit-Module Grid (git log --name-only per commit)
 // =============================================================================
 
-// getCommitFilesImpl :: EffectFn3 Int Int (Array String) String
-export const getCommitFilesImpl = (count, offset, knownModuleNames) => {
+// getCommitFilesImpl :: EffectFn4 String Int Int (Array String) String
+export const getCommitFilesImpl = (repoPath, count, offset, knownModuleNames) => {
+  const cwd = resolveRepoCwd(repoPath);
   // Build reverse lookup: for each known module name, compute all plausible
   // file paths that git might report. Module names don't always match file
   // paths (e.g. CE2.Main lives at frontend/src/Main.purs), so we try
   // stripping common prefixes from the module name.
   const filePathToModule = new Map();
+  const knownModules = new Set(knownModuleNames);
   for (const modName of knownModuleNames) {
-    const modPath = modName.replace(/\./g, '/') + '.purs';
-    // Try common source directory prefixes
-    const srcPrefixes = ['frontend/src/', 'server/src/', 'src/', 'test/', 'database/src/', ''];
-    for (const prefix of srcPrefixes) {
-      filePathToModule.set(prefix + modPath, modName);
-    }
-    // Also try stripping the first segment of the module name as a namespace prefix
-    // e.g. CE2.Component.Foo -> Component/Foo.purs (with prefixes)
-    const dotIdx = modName.indexOf('.');
-    if (dotIdx > 0) {
-      const stripped = modName.substring(dotIdx + 1).replace(/\./g, '/') + '.purs';
+    for (const ext of ['.purs', '.hs']) {
+      const modPath = modName.replace(/\./g, '/') + ext;
+      // Try common source directory prefixes
+      const srcPrefixes = ['frontend/src/', 'server/src/', 'src/', 'test/', 'database/src/', ''];
       for (const prefix of srcPrefixes) {
-        filePathToModule.set(prefix + stripped, modName);
+        filePathToModule.set(prefix + modPath, modName);
+      }
+      // Also try stripping the first segment of the module name as a namespace prefix
+      // e.g. CE2.Component.Foo -> Component/Foo.purs (with prefixes)
+      const dotIdx = modName.indexOf('.');
+      if (dotIdx > 0) {
+        const stripped = modName.substring(dotIdx + 1).replace(/\./g, '/') + ext;
+        for (const prefix of srcPrefixes) {
+          filePathToModule.set(prefix + stripped, modName);
+        }
       }
     }
   }
+  // Fallback: derive the module name from the file path shape and accept it
+  // when it is a known module (language-neutral; handles src-core/, app/x/).
+  const lookupModule = (filePath) => {
+    const direct = filePathToModule.get(filePath);
+    if (direct) return direct;
+    const derived = deriveModuleFromPath(filePath);
+    return derived && knownModules.has(derived) ? derived : undefined;
+  };
 
   try {
     // --name-status lists changed files with status letter (A/M/D/R/C)
@@ -305,7 +350,7 @@ export const getCommitFilesImpl = (count, offset, knownModuleNames) => {
     const format = '%H%x00%s%x00%ar';
     const output = execSync(
       `git log --name-status --format='${format}' -${count} --skip=${offset}`,
-      { encoding: 'utf8', timeout: 10000 }
+      { encoding: 'utf8', timeout: 10000, cwd }
     );
 
     const allModulesSet = new Set();
@@ -336,7 +381,7 @@ export const getCommitFilesImpl = (count, offset, knownModuleNames) => {
         if (parts.length >= 2) {
           const statusLetter = parts[0].charAt(0); // A, M, D, R, C
           const filePath = parts.length >= 3 ? parts[2] : parts[1]; // For renames, use new path
-          const mod = filePathToModule.get(filePath);
+          const mod = lookupModule(filePath);
           if (mod) {
             currentCommit.modules.push(mod);
             currentCommit.moduleStatuses[mod] = statusLetter;
@@ -360,30 +405,40 @@ export const getCommitFilesImpl = (count, offset, knownModuleNames) => {
 // Module Numstat (git log --numstat per commit, mapped to modules)
 // =============================================================================
 
-// getModuleNumstatImpl :: EffectFn2 Int (Array String) String
-export const getModuleNumstatImpl = (count, knownModuleNames) => {
+// getModuleNumstatImpl :: EffectFn3 String Int (Array String) String
+export const getModuleNumstatImpl = (repoPath, count, knownModuleNames) => {
+  const cwd = resolveRepoCwd(repoPath);
   // Build reverse lookup: same approach as getCommitFilesImpl
   const filePathToModule = new Map();
+  const knownModules = new Set(knownModuleNames);
   for (const modName of knownModuleNames) {
-    const modPath = modName.replace(/\./g, '/') + '.purs';
-    const srcPrefixes = ['frontend/src/', 'server/src/', 'src/', 'test/', 'database/src/', ''];
-    for (const prefix of srcPrefixes) {
-      filePathToModule.set(prefix + modPath, modName);
-    }
-    const dotIdx = modName.indexOf('.');
-    if (dotIdx > 0) {
-      const stripped = modName.substring(dotIdx + 1).replace(/\./g, '/') + '.purs';
+    for (const ext of ['.purs', '.hs']) {
+      const modPath = modName.replace(/\./g, '/') + ext;
+      const srcPrefixes = ['frontend/src/', 'server/src/', 'src/', 'test/', 'database/src/', ''];
       for (const prefix of srcPrefixes) {
-        filePathToModule.set(prefix + stripped, modName);
+        filePathToModule.set(prefix + modPath, modName);
+      }
+      const dotIdx = modName.indexOf('.');
+      if (dotIdx > 0) {
+        const stripped = modName.substring(dotIdx + 1).replace(/\./g, '/') + ext;
+        for (const prefix of srcPrefixes) {
+          filePathToModule.set(prefix + stripped, modName);
+        }
       }
     }
   }
+  const lookupModule = (filePath) => {
+    const direct = filePathToModule.get(filePath);
+    if (direct) return direct;
+    const derived = deriveModuleFromPath(filePath);
+    return derived && knownModules.has(derived) ? derived : undefined;
+  };
 
   try {
     const format = '%H%x00%s%x00%ar';
     const output = execSync(
       `git log --numstat --format='${format}' -${count}`,
-      { encoding: 'utf8', timeout: 10000 }
+      { encoding: 'utf8', timeout: 10000, cwd }
     );
 
     const commits = [];
@@ -427,7 +482,7 @@ export const getModuleNumstatImpl = (count, knownModuleNames) => {
           currentCommit.totalDeleted += deleted;
 
           // Map to module if known
-          const mod = filePathToModule.get(filePath);
+          const mod = lookupModule(filePath);
           if (mod) {
             if (currentCommit.modules[mod]) {
               currentCommit.modules[mod].added += added;

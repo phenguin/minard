@@ -680,12 +680,17 @@ export const getGitBranchName = () => {
  * Returns: { modified: [...], staged: [...], untracked: [...] }
  * Each entry is a module name (e.g., "CE2.Component.SceneCoordinator")
  */
+// Read the repo_path field off a DuckDB row object.
+export const getRepoPathField = (row) => row.repo_path || '.';
+
 // repoPath: nullable string. When provided, runs git status in that directory
-// and derives module names from any .purs files. When null, falls back to
-// the legacy behavior (minard frontend/src prefix, CE2.* module names).
+// and derives module names from any .purs/.hs files. When null or ".", falls
+// back to the server's own checkout.
 export const getGitStatusJson = (repoPath) => () => {
   try {
-    const cwd = repoPath || process.cwd().replace(/\/server$/, '');
+    const cwd = repoPath && repoPath !== '.'
+      ? repoPath
+      : process.cwd().replace(/\/server$/, '');
     const output = execSync('git status --porcelain', {
       cwd,
       encoding: 'utf8'
@@ -701,25 +706,21 @@ export const getGitStatusJson = (repoPath) => () => {
       const statusCode = line.substring(0, 2);
       const filePath = line.substring(3).trim();
 
-      // Only process PureScript source files
-      if (!filePath.endsWith('.purs')) {
+      // Only process PureScript / Haskell source files
+      if (!filePath.endsWith('.purs') && !filePath.endsWith('.hs')) {
         continue;
       }
 
-      // Convert path to module name by stripping src/ prefix variants and replacing / with .
-      // Handles: src/Foo/Bar.purs, frontend/src/CE2/X.purs, test/Foo.purs, etc.
-      let modulePath = filePath;
-      // Strip common source directory prefixes
-      const srcPrefixes = ['frontend/src/', 'src/', 'test/'];
-      for (const prefix of srcPrefixes) {
-        if (modulePath.startsWith(prefix)) {
-          modulePath = modulePath.slice(prefix.length);
-          break;
-        }
+      // Convert path to module name: drop leading source-directory segments
+      // (they start lowercase: src/, frontend/src/, src-core/, app/forge/, ...)
+      // and dot-join the PascalCase tail.
+      // Handles: src/Foo/Bar.purs, frontend/src/CE2/X.purs, src-core/Forge/Agent.hs
+      const segments = filePath.replace(/\.(purs|hs)$/, '').split('/');
+      let start = 0;
+      while (start < segments.length - 1 && !/^[A-Z]/.test(segments[start])) {
+        start++;
       }
-      const moduleName = modulePath
-        .replace(/\.purs$/, '')
-        .replace(/\//g, '.');
+      const moduleName = segments.slice(start).join('.');
 
       // Parse git status codes
       const stagedStatus = statusCode[0];

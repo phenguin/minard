@@ -3550,3 +3550,10 @@ a.ps-clickable:hover {
   border-top: 1px solid rgba(0, 0, 0, 0.12);
 }
 
+
+/* ===== Domain lens explorer affordances ===== */
+.dl-pill { transition: box-shadow 0.12s ease, transform 0.12s ease; }
+.dl-pill:hover { box-shadow: 0 2px 8px rgba(122, 78, 0, 0.25); transform: translateY(-1px); }
+.dl-crumb:hover { text-decoration: underline; }
+.dl-type { color: #4A6FA5; cursor: pointer; border-bottom: 1px dotted #4A6FA5; }
+.dl-type:hover { background: #4A6FA51A; border-bottom-style: solid; }

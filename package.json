@@ -27,6 +27,9 @@
     "duckdb": "^1.4.4"
   },
   "devDependencies": {
-    "http-server": "^14.1.1"
+    "esbuild": "^0.28.1",
+    "http-server": "^14.1.1",
+    "purescript": "^0.15.16",
+    "spago": "^0.93.45"
   }
 }

@@ -3,6 +3,7 @@ pub mod config;
 pub mod db;
 pub mod error;
 pub mod git;
+pub mod haskell;
 pub mod loader;
 pub mod model;
 pub mod parse;

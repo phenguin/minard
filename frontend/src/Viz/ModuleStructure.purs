@@ -42,6 +42,7 @@ type MeasuredCell =
   { name :: String
   , kind :: String
   , sig :: String
+  , comments :: Maybe String      -- haddock doc for the declaration
   , ast :: Maybe RenderType       -- Parsed AST for HTML rendering (values, type synonyms)
   , dataDecl :: Maybe             -- Structured data for ADT HTML rendering
       { typeParams :: Array String
@@ -164,6 +165,7 @@ prepareOneCell config decl = do
     { name: decl.name
     , kind: decl.kind
     , sig: sig
+    , comments: decl.comments
     , ast: result.ast
     , dataDecl: result.dataDecl
     , classDecl: result.classDecl

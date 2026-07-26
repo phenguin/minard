@@ -1,6 +1,12 @@
 # Minard
 
-Code cartography for PureScript projects.
+Code cartography for PureScript **and Haskell** projects.
+
+> This fork adds first-class Haskell workspace support: the Rust loader reads
+> cabal's `plan.json`, a [hiedb](https://github.com/wz1000/HieDb) index, and
+> haddock's hoogle output to populate the same DuckDB schema the PureScript
+> path uses — every lens (Maps, Reports, Anatomy, Git) works on a Haskell
+> codebase. See [`docs/HASKELL-PORT.md`](docs/HASKELL-PORT.md) for the design.
 
 **[Try the landing page](https://minard.app)** | **[Watch the teaser](https://youtu.be/_DSgXYpDICI)**
 
@@ -133,6 +139,46 @@ cd frontend && npx serve public -p 3001
 ```
 
 Open http://localhost:3001.
+
+### Haskell workspaces
+
+A Haskell project needs three build artifacts (all standard):
+
+```bash
+# 1. .hie files: build with ide info (per-package in cabal.project):
+#      ghc-options: -fwrite-ide-info -hiedir=.hie
+cabal build all
+
+# 2. hiedb index over them
+hiedb -D .hie/index.hiedb index .hie
+
+# 3. (optional, better signatures + docs + instances) haddock hoogle txt
+cabal haddock --haddock-hoogle <your-lib>
+```
+
+Then load it — the loader auto-detects the workspace flavor:
+
+```bash
+./minard-loader/target/release/minard-loader \
+  load /path/to/haskell-repo -d database/ce-unified.duckdb -p my-project
+# overrides: --hiedb PATH  --plan PATH
+```
+
+Start the server pointed at that database (`MINARD_DB=... node server/run.js`)
+and explore. Workspace "packages" are cabal components (`lib:foo`, `exe:bar`,
+`test:baz`); the dependency universe comes from the cabal install plan
+(Hackage + boot libraries); function calls come from hiedb references
+attributed by declaration-span containment; git, metrics, topological layers,
+and annotations work exactly as for PureScript.
+
+Registry (Hackage + GHC boot) packages are enriched with exposed-module
+lists, license, synopsis, and homepage from the cabal store's `package.db`
+and `ghc-pkg dump --global` — no compilation of dependencies needed.
+
+Known v1 gaps: dependency packages carry module lists but not per-declaration
+detail (PureScript gets those from its compiled `output/`), record fields are
+not emitted as child declarations, and snapshot-from-commit requires the
+worktree to be built + indexed manually first.
 
 ### Static Deploy (GH Pages / minard.app)
 

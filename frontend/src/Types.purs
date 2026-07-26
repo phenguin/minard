@@ -179,46 +179,23 @@ themeColors DaylightTheme =
   , textMuted: "rgba(0, 0, 0, 0.54)"
   }
 
--- | Registry packages used by this project (CE2 direct dependencies)
--- | These are the public registry package names that CE2 depends on.
--- | Local packages (psd3-*, ce-*) are not in the public registry.
-projectPackages :: Array String
-projectPackages =
-  [ "aff"
-  , "affjax"
-  , "affjax-web"
-  , "argonaut-codecs"
-  , "argonaut-core"
-  , "arrays"
-  , "console"
-  , "effect"
-  , "either"
-  , "foldable-traversable"
-  , "foreign"
-  , "foreign-object"
-  , "halogen"
-  , "integers"
-  , "maybe"
-  , "newtype"
-  , "nullable"
-  , "numbers"
-  , "ordered-collections"
-  , "prelude"
-  , "random"
-  , "strings"
-  , "tuples"
-  , "web-dom"
-  , "web-events"
-  , "web-html"
-  , "web-uievents"
-  ]
-
--- | Check if a package is one of ours
-isProjectPackage :: String -> Boolean
-isProjectPackage pkg = pkg `elem` projectPackages
-  where
-  elem x xs = any (_ == x) xs
-  any f = foldr (\x acc -> f x || acc) false
+-- | Names of packages the loaded project directly uses: every dependency of
+-- | a workspace (or extra/local) package, derived from the loaded package
+-- | data. This replaces a hardcoded CE2 dependency list, so any project —
+-- | PureScript or Haskell — gets correct scoping.
+directProjectPackages
+  :: forall r
+   . Array { name :: String, source :: String, depends :: Array String | r }
+  -> Set String
+directProjectPackages packages =
+  foldr
+    ( \p acc ->
+        if p.source == "workspace" || p.source == "extra" || p.source == "local" then
+          foldr Set.insert acc p.depends
+        else acc
+    )
+    Set.empty
+    packages
 
 -- | A link between nodes
 -- | Extends the library's Link type with app-specific linkType field

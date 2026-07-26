@@ -116,8 +116,12 @@ loadProject dbRef bodyStr dbPath =
       case toMaybe (validateLoadFields body) of
         Nothing -> badRequest' jsonHeaders """{"error":"Missing required field: path"}"""
         Just v -> do
-          -- Close DB to release DuckDB exclusive lock
+          -- Checkpoint (truncate the WAL) BEFORE handing the file to the
+          -- loader: DuckDB's WAL replay across processes is fragile (ALTER
+          -- records assert), and node's close does not checkpoint.
           db <- liftEffect $ Ref.read dbRef
+          exec db "CHECKPOINT"
+          -- Close DB to release DuckDB exclusive lock
           closeDB db
           -- Run loader (blocks event loop — no concurrent requests possible)
           result <- liftEffect (runEffectFn4 runLoaderSync v.path dbPath (toNullable (toMaybe v.name)) (toNullable (toMaybe v.label)))

@@ -183,13 +183,16 @@ tokenToAnnotations knownDecls tok =
 -- Token Classification
 -- =============================================================================
 
--- | PureScript keywords (lowercase names that are actually keywords)
+-- | PureScript + Haskell keywords (lowercase names that are actually keywords)
 psKeywords :: Set String
 psKeywords = Set.fromFoldable
   [ "module", "where", "import", "do", "let", "in", "case", "of"
   , "if", "then", "else", "data", "type", "class", "instance"
   , "derive", "newtype", "foreign", "infixl", "infixr", "infix"
   , "as", "hiding", "ado"
+  -- Haskell-only keywords (sources may be .hs when a Haskell project is loaded)
+  , "deriving", "qualified", "family", "pattern", "mdo", "rec", "forall"
+  , "proc", "stock", "anyclass", "via"
   ]
 
 -- | Get CSS class for a token

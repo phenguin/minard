@@ -19,6 +19,12 @@ pub enum LoaderError {
     #[error("Database error: {0}")]
     Database(#[from] duckdb::Error),
 
+    #[error("hiedb (SQLite) error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+
+    #[error("Not a Haskell workspace: {0}")]
+    NotHaskellWorkspace(String),
+
     #[error("spago.lock not found at {0}")]
     SpagoLockNotFound(PathBuf),
 

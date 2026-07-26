@@ -50,6 +50,7 @@ import CE2.Component.ModuleOverviewViz as ModuleOverviewViz
 import CE2.Component.DeclarationDetailViz as DeclarationDetailViz
 import CE2.Component.GalaxyTreemapViz as GalaxyTreemapViz
 import CE2.Component.PkgModuleBeeswarmViz as PkgModuleBeeswarmViz
+import CE2.Component.DomainLensViz as DomainLensViz
 import CE2.Component.TypeClassGridViz as TypeClassGridViz
 import CE2.Component.ModuleStructureViz as ModuleStructureViz
 import CE2.Component.ModulePlanetViz as ModulePlanetViz
@@ -644,6 +645,9 @@ renderScene state =
 
   ModuleSignatures pkgName modName ->
     renderDeprecatedScene "ModuleSignatures" pkgName modName
+
+  DomainLens ->
+    HH.slot _domainLensViz unit DomainLensViz.component unit HandleDomainLensOutput
 
   TypeClassGrid ->
     case state.typeClassStats of
@@ -1295,6 +1299,26 @@ handleAction = case _ of
     TypeClassGridViz.NavigateToModule pkgName modName -> do
       log $ "[SceneCoordinator] Type class grid → module: " <> pkgName <> "/" <> modName
       handleAction (NavigateTo (ModuleStructure pkgName modName))
+
+  HandleDomainLensOutput output -> case output of
+    DomainLensViz.NavigateToModule modName -> do
+      st <- H.get
+      let mPkg = st.v2Data >>= \v2 ->
+            Array.find (\m -> m.name == modName) v2.modules <#> _.package.name
+      case mPkg of
+        Just pkg -> handleAction (NavigateTo (ModuleStructure pkg modName))
+        Nothing -> log $ "[SceneCoordinator] Domain lens: unknown module " <> modName
+    DomainLensViz.NavigateToAnatomy modName -> do
+      st <- H.get
+      let mPkg = st.v2Data >>= \v2 ->
+            Array.find (\m -> m.name == modName) v2.modules <#> _.package.name
+      case mPkg of
+        Just pkg -> handleAction (NavigateTo (ModuleAnatomy pkg modName))
+        Nothing -> log $ "[SceneCoordinator] Domain lens: unknown module " <> modName
+    DomainLensViz.GoReports -> handleAction (NavigateTo AnnotationReport)
+    DomainLensViz.GoTypeClasses -> handleAction (NavigateTo TypeClassGrid)
+    DomainLensViz.GoNamespaceTree -> handleAction (NavigateTo NamespaceTree)
+    DomainLensViz.GoProjectAnatomy -> handleAction (NavigateTo ProjectAnatomy)
 
   HandleNamespaceTreeOutput output -> case output of
     NamespaceTreeViz.NavigateToPackage pkgName -> do

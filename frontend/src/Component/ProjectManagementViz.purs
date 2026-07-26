@@ -148,7 +148,7 @@ renderDemoState state showForm =
                     <> show project.stats.packageCount <> " packages, "
                     <> show project.stats.moduleCount <> " modules, "
                     <> show project.stats.declarationCount <> " declarations. "
-                    <> "You can explore it right now to see how the tool works, or load your own PureScript project."
+                    <> "You can explore it right now to see how the tool works, or load your own PureScript or Haskell project."
                 ]
             , HH.div
                 [ HP.style "display: flex; gap: 12px; margin-top: 16px; align-items: center;" ]
@@ -170,7 +170,7 @@ renderDemoState state showForm =
         Nothing ->
           HH.p
             [ HP.style sectionBodyStyle ]
-            [ HH.text "Point Minard at a built PureScript project. The loader will read your compiled output, resolve all dependencies, and populate the database. This typically takes 3-15 seconds." ]
+            [ HH.text "Point Minard at a built PureScript project (spago build) or Haskell workspace (cabal build with -fwrite-ide-info + a hiedb index). The loader reads the compiled artifacts, resolves all dependencies, and populates the database. This typically takes 3-20 seconds." ]
     , if showForm
         then HH.div
           [ HP.style (cardStyle <> " margin-top: 20px;") ]
@@ -257,7 +257,7 @@ renderAddForm state =
             [ HH.input
                 [ HP.type_ HP.InputText
                 , HP.value state.pathInput
-                , HP.placeholder "/path/to/your/purescript-project"
+                , HP.placeholder "/path/to/your/project"
                 , HE.onValueInput SetPathInput
                 , HP.style inputStyle
                 ]
@@ -399,9 +399,9 @@ renderChecklist v =
     [ HH.div [ HP.style "font-size: 11px; font-weight: 500; color: #888; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.3px;" ]
         [ HH.text "Prerequisites" ]
     , checkItem v.checks.directoryExists "Directory exists"
-    , checkItem v.checks.spagoLockExists "spago.lock found"
-    , checkItem v.checks.outputDirExists "output/ directory exists"
-    , checkItem (v.checks.docsJsonCount > 0) ("docs.json files: " <> show v.checks.docsJsonCount)
+    , checkItem v.checks.spagoLockExists "Build plan found (spago.lock / plan.json)"
+    , checkItem v.checks.outputDirExists "Compiled artifacts found (output/ or .hie index)"
+    , checkItem (v.checks.docsJsonCount > 0) ("Modules detected: " <> show v.checks.docsJsonCount)
     , checkItem v.checks.loaderBinaryExists "Loader binary found"
     -- Show issues with remediation messages
     , if Array.length v.issues > 0

@@ -98,7 +98,35 @@ module CE2.Data.Loader
   , ValidationCheck
   , ValidationIssue
   , LoadResult
+  , fetchV2Module
   , fetchV2Projects
+  , fetchDomainSummary
+  , DomainSummary
+  , DomainConcept
+  , DomainPath
+  , DomainSegment
+  , DomainNode
+  , DomainAnchor
+  , DomainModuleCount
+  , DomainMatrixRow
+  , DomainTopDecl
+  , DomainInstanceRow
+  , DomainDecl
+  , DomainDeclInfo
+  , DomainChildDecl
+  , DomainCallRef
+  , DomainDeclSetEntry
+  , fetchDomainDecl
+  , fetchDomainOrientation
+  , DomainOrientation
+  , DomainTourStep
+  , DomainTourTarget
+  , OrientationCore
+  , OrientationValue
+  , OrientationType
+  , OrientationModule
+  , DomainLayers
+  , DomainLayerViolation
   , validateProjectPath
   , loadProject
   , deleteProject
@@ -2044,3 +2072,156 @@ fetchModuleNumstat count pkg = do
     json <- result
     response :: NumstatResponse <- decodeJson json # mapLeft printJsonDecodeError
     Right response.commits
+
+-- =============================================================================
+-- Domain lens (config-driven concept analytics; /api/v2/domain/summary)
+-- =============================================================================
+
+type DomainNode =
+  { moduleName :: String
+  , decl :: String
+  , kind :: Maybe String        -- Nothing: non-exported helper on the path
+  , sig :: Maybe String
+  , chips :: Array String       -- capability symbols from the capture concept
+  }
+
+type DomainAnchor = { moduleName :: String, decl :: String }
+
+type DomainSegment =
+  { from :: DomainAnchor
+  , to :: DomainAnchor
+  , found :: Boolean
+  , nodes :: Array DomainNode
+  }
+
+type DomainPath =
+  { id :: String
+  , name :: String
+  , description :: String
+  , segments :: Array DomainSegment
+  }
+
+type DomainModuleCount = { moduleName :: String, n :: Int }
+
+type DomainMatrixRow = { moduleName :: String, counts :: Object Int, total :: Int }
+
+type DomainTopDecl = { name :: String, moduleName :: String, sig :: String }
+
+type DomainInstanceRow = { clazz :: String, instanceName :: String, moduleName :: String }
+
+type DomainConcept =
+  { id :: String
+  , name :: String
+  , kind :: String
+  , description :: String
+  , total :: Int
+  , modules :: Array DomainModuleCount
+  , symbols :: Maybe (Array String)
+  , matrix :: Maybe (Array DomainMatrixRow)
+  , top :: Maybe (Array DomainTopDecl)
+  , instances :: Maybe (Array DomainInstanceRow)
+  , decls :: Maybe (Array DomainDeclSetEntry)
+  , error :: Maybe String
+  }
+
+type DomainSummary =
+  { configured :: Boolean
+  , reason :: Maybe String
+  , configPath :: Maybe String
+  , concepts :: Array DomainConcept
+  , criticalPaths :: Array DomainPath
+  , tour :: Maybe (Array DomainTourStep)
+  }
+
+fetchDomainSummary :: Aff (Either String DomainSummary)
+fetchDomainSummary = do
+  result <- fetchJson (apiBaseUrl <> "/api/v2/domain/summary")
+  pure $ do
+    json <- result
+    summary :: DomainSummary <- decodeJson json # mapLeft printJsonDecodeError
+    Right summary
+
+-- Explorer node detail (/api/v2/domain/decl)
+
+type DomainDeclInfo =
+  { moduleName :: String
+  , name :: String
+  , kind :: String
+  , sig :: Maybe String
+  , doc :: Maybe String
+  , chips :: Array String
+  }
+
+type DomainChildDecl = { name :: String, kind :: String, sig :: Maybe String, doc :: Maybe String }
+
+type DomainCallRef =
+  { moduleName :: String, name :: String, n :: Int, sig :: Maybe String, internal :: Boolean }
+
+type DomainDeclSetEntry =
+  { label :: String, moduleName :: String, name :: String, kind :: Maybe String
+  , sig :: Maybe String, doc :: Maybe String, callers :: Int, callees :: Int }
+
+type DomainDecl =
+  { found :: Boolean
+  , reason :: Maybe String
+  , viaBarrel :: Maybe String
+  , declaration :: Maybe DomainDeclInfo
+  , children :: Maybe (Array DomainChildDecl)
+  , callers :: Maybe (Array DomainCallRef)
+  , callees :: Maybe (Array DomainCallRef)
+  }
+
+fetchDomainDecl :: Maybe String -> String -> Aff (Either String DomainDecl)
+fetchDomainDecl mModule declName = do
+  let modQ = case mModule of
+        Just m -> "&module=" <> m
+        Nothing -> ""
+  result <- fetchJson (apiBaseUrl <> "/api/v2/domain/decl?name=" <> declName <> modQ)
+  pure $ do
+    json <- result
+    d :: DomainDecl <- decodeJson json # mapLeft printJsonDecodeError
+    Right d
+
+-- Tour + orientation (/api/v2/domain/orientation)
+
+type DomainTourTarget = { moduleName :: String, decl :: String }
+type DomainTourStep = { title :: String, prose :: String, target :: Maybe DomainTourTarget }
+
+type OrientationCore =
+  { moduleName :: String, packageName :: String, doc :: Maybe String
+  , note :: Maybe String, noteSource :: Maybe String
+  , loc :: Maybe Int, afferent :: Int, callerMods :: Int, commits :: Int, score :: Int }
+
+type OrientationValue =
+  { moduleName :: String, name :: String, callerMods :: Int, sites :: Int
+  , sig :: Maybe String, doc :: Maybe String }
+
+type OrientationType =
+  { name :: String, moduleName :: String, kind :: String, doc :: Maybe String
+  , mentioningModules :: Int, fields :: Int, constructors :: Int }
+
+type OrientationModule =
+  { moduleName :: String, packageName :: String, doc :: Maybe String, loc :: Maybe Int }
+
+type DomainLayerViolation = { from :: String, to :: String, edges :: Int }
+type DomainLayers =
+  { names :: Array String, matrix :: Array (Array Int), violations :: Array DomainLayerViolation }
+
+type DomainOrientation =
+  { ok :: Boolean
+  , reason :: Maybe String
+  , layers :: Maybe DomainLayers
+  , core :: Maybe (Array OrientationCore)
+  , keyValues :: Maybe (Array OrientationValue)
+  , keyTypes :: Maybe (Array OrientationType)
+  , entrySurface :: Maybe (Array OrientationModule)
+  , periphery :: Maybe (Array OrientationModule)
+  }
+
+fetchDomainOrientation :: Aff (Either String DomainOrientation)
+fetchDomainOrientation = do
+  result <- fetchJson (apiBaseUrl <> "/api/v2/domain/orientation")
+  pure $ do
+    json <- result
+    d :: DomainOrientation <- decodeJson json # mapLeft printJsonDecodeError
+    Right d

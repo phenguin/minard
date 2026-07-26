@@ -34,7 +34,7 @@ import Halogen.Subscription as HS
 import CE2.Containers as C
 import CE2.Data.Filter (filterPackagesByScope)
 import CE2.Data.Loader as Loader
-import CE2.Types (ViewTheme, ColorMode(..), BeeswarmScope(..), CellContents(..), projectPackages, PackageGitStatus)
+import CE2.Types (ViewTheme, ColorMode(..), BeeswarmScope(..), CellContents(..), directProjectPackages, PackageGitStatus)
 import CE2.Viz.PackageSetBeeswarm as Beeswarm
 import CE2.Viz.PackageSetTreemap as Treemap
 
@@ -308,7 +308,7 @@ renderTreemap theme packages _heroMode onRectClick = do
         , height: 900.0
         , theme: theme
         , cellContents: CellText  -- Always text-only; circles are in beeswarm layer
-        , projectPackages: Set.fromFoldable projectPackages
+        , projectPackages: directProjectPackages packages
         , transitivePackages: Set.empty
         , onRectClick: onRectClick
         , onCircleClick: Nothing  -- No circles in this layer (they're in beeswarm layer)
@@ -341,7 +341,7 @@ renderBeeswarmWithPositions allPackages filteredPackages colorMode gitStatus inf
         { containerSelector: C.galaxyBeeswarmContainer
         , width: 1650.0
         , height: 900.0
-        , projectPackages: Set.fromFoldable projectPackages
+        , projectPackages: directProjectPackages allPackages
         , maxTopoLayer: maxLayer
         , colorMode: colorMode
         , gitStatus: gitStatus

@@ -43,6 +43,7 @@ type Row1Actions i =
 renderRow1 :: forall w i. Row1State -> Row1Actions i -> Array (HH.HTML w i)
 renderRow1 state actions =
   [ navButton "Maps" GalaxyTreemap (isMapScene state.scene)
+  , navButton "Domain" DomainLens (state.scene == DomainLens)
   , navButton "Reports" PackageReport (isReportScene state.scene)
   , navButton "Anatomy" ProjectAnatomy (isAnatomyScene state.scene)
   , navButton "Git" GitOverview (isGitScene state.scene)

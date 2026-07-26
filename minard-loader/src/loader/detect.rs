@@ -202,6 +202,7 @@ pub fn scan_ffi_files(project_path: &Path) -> FfiStats {
                             Backend::Python => stats.loc_python += loc,
                             Backend::Lua => stats.loc_lua += loc,
                             Backend::Rust => stats.loc_rust += loc,
+                            Backend::Haskell => {}
                         }
                         stats.file_count += 1;
                     }
@@ -307,6 +308,7 @@ pub fn scan_package_ffi(package_path: &Path) -> FfiStats {
                     Backend::Python => stats.loc_python += loc,
                     Backend::Lua => stats.loc_lua += loc,
                     Backend::Rust => stats.loc_rust += loc,
+                    Backend::Haskell => {}
                 }
                 stats.file_count += 1;
             }

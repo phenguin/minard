@@ -263,6 +263,7 @@ CREATE SEQUENCE IF NOT EXISTS seq_annotation_id START 1;
 
 CREATE TABLE IF NOT EXISTS annotations (
     id              INTEGER PRIMARY KEY DEFAULT nextval('seq_annotation_id'),
+    project_id      INTEGER,
     target_type     VARCHAR NOT NULL,
     target_id       VARCHAR NOT NULL,
     target_id_2     VARCHAR,

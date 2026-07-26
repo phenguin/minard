@@ -20,8 +20,11 @@ import Halogen.HTML.Properties as HP
 import CE2.BuildInfo as BuildInfo
 import CE2.Scene (Scene(..)) as Scene
 import CE2.Util.SVG (svgElem, sa)
+import CE2.Data.Loader as Loader
 import CE2.Viz.SystemSankey as SystemSankey
-import Data.Maybe (Maybe(..))
+import Data.Array as Array
+import Data.Either (Either(..))
+import Data.Maybe (Maybe(..), fromMaybe)
 
 -- =============================================================================
 -- Types
@@ -35,7 +38,7 @@ data Query (a :: Type)
 
 type Slot = H.Slot Query Output
 
-type State = { dataReady :: Boolean, hoveredView :: Maybe String, showInstallModal :: Boolean }
+type State = { dataReady :: Boolean, hoveredView :: Maybe String, showInstallModal :: Boolean, projectName :: Maybe String }
 
 data Action
   = Initialize
@@ -61,12 +64,22 @@ component =
     }
 
 initialState :: Input -> State
-initialState input = { dataReady: input.dataReady, hoveredView: Nothing, showInstallModal: false }
+initialState input = { dataReady: input.dataReady, hoveredView: Nothing, showInstallModal: false, projectName: Nothing }
 
 handleAction :: forall m. MonadAff m => Action -> H.HalogenM State Action () Output m Unit
 handleAction = case _ of
-  Initialize ->
+  Initialize -> do
     liftEffect $ SystemSankey.renderSystemSankey "#system-sankey-container" 900.0 500.0
+    -- Show the actual default project's name (was a hardcoded "minard").
+    -- The server's default project is MIN(id); /api/v2/projects sorts by
+    -- created_at DESC, so pick the lowest id, not the first row.
+    result <- H.liftAff Loader.fetchV2Projects
+    case result of
+      Right projects ->
+        case Array.head (Array.sortWith _.id projects) of
+          Just p -> H.modify_ _ { projectName = Just p.name }
+          Nothing -> pure unit
+      Left _ -> pure unit
   Receive input ->
     H.modify_ _ { dataReady = input.dataReady }
   GoToScene scene -> do
@@ -150,7 +163,8 @@ renderHero state =
         [ HP.style "margin-top: 24px; padding: 10px 20px; background: #fff; border: 1px solid #E0DDD4; border-radius: 8px; display: inline-flex; align-items: center; gap: 24px;" ]
         [ HH.div [ HP.style "display: flex; align-items: baseline; gap: 8px;" ]
             [ HH.span [ HP.style "font-size: 11px; color: #888;" ] [ HH.text "Current project:" ]
-            , HH.span [ HP.style "font-size: 13px; font-weight: 600; color: #333;" ] [ HH.text "minard" ]
+            , HH.span [ HP.style "font-size: 13px; font-weight: 600; color: #333;" ]
+                [ HH.text $ fromMaybe "\x2014" state.projectName ]
             ]
         , HH.div [ HP.style "display: flex; align-items: center; gap: 8px;" ]
             [ HH.button
@@ -189,7 +203,7 @@ renderScrollInvite =
     -- Purpose paragraph
     , HH.p
         [ HP.style "font-size: 15px; color: #666; line-height: 1.7; max-width: 640px; margin: 0 auto 28px; padding: 0 16px;" ]
-        [ HH.text "Minard is a new integrated approach to understanding and navigating large codebases in collaboration with agents. It is written in PureScript and Rust and aimed at PureScript codebases, with other languages coming later." ]
+        [ HH.text "Minard is a new integrated approach to understanding and navigating large codebases in collaboration with agents. It is written in PureScript and Rust and maps PureScript and Haskell codebases." ]
     -- Section links in ovals
     , HH.div
         [ HP.style "display: flex; gap: 16px; justify-content: center; flex-wrap: wrap;" ]
