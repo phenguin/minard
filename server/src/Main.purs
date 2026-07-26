@@ -279,7 +279,7 @@ main = launchAff_ do
       V2Search q -> Unified.searchAll db q
       V2PolyglotSummary -> Unified.getPolyglotSummary db
       V2TypeClassStats -> Unified.getTypeClassStats db
-      V2GitStatus -> Unified.getGitStatus
+      V2GitStatus -> Unified.getGitStatus db
       V2GetDeclarationUsage ->
         let mModule = Object.lookup "module" query
             mDecl = Object.lookup "decl" query

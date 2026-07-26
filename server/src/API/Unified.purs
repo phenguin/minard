@@ -1120,12 +1120,22 @@ foreign import buildDeclarationUsageJson :: Fn3 (Array Foreign) (Array Foreign) 
 -- | Get current git working tree status
 -- | Returns: { modified: [moduleName], staged: [moduleName], untracked: [moduleName] }
 -- | This is a live query - runs git status and maps paths to module names
-getGitStatus :: Aff Response
-getGitStatus = do
-  json <- liftEffect (getGitStatusJson (toNullable Nothing))
+getGitStatus :: Database -> Aff Response
+getGitStatus db = do
+  -- Run git in the default project's repo (a loaded external workspace has
+  -- its own history); "." / NULL falls back to the server checkout.
+  rows <- queryAll db """
+    SELECT COALESCE(repo_path, '.') AS repo_path FROM projects
+    WHERE id = (SELECT MIN(id) FROM projects)
+  """
+  let repoPath = case rows of
+        [ row ] -> getRepoPathField row
+        _ -> "."
+  json <- liftEffect (getGitStatusJson (toNullable (Just repoPath)))
   ok' jsonHeaders json
 
 foreign import getGitStatusJson :: Nullable String -> Effect String
+foreign import getRepoPathField :: Foreign -> String
 
 -- =============================================================================
 -- GET /api/v2/module-source?module=<name>

@@ -26,7 +26,13 @@ export const listProjectsJson = (rows) => {
   return JSON.stringify({ projects, count: projects.length });
 };
 
-// Validate a project path: check directory, spago.lock, output/, docs.json, loader binary
+// Validate a project path. Supports two workspace flavors:
+//   PureScript: spago.lock + output/ with per-module docs.json
+//   Haskell:    cabal.project (or *.cabal) + .hie/index.hiedb + plan.json
+// The response keeps the historical field names (spagoLockExists = "lock/plan
+// found", outputDirExists = "compiled artifacts found", docsJsonCount =
+// "modules detected") so the frontend renders both flavors; `flavor` says
+// which one was detected.
 // Returns Effect String (thunk)
 export const validatePathJson = (pathStr) => () => {
   const checks = {
@@ -42,43 +48,79 @@ export const validatePathJson = (pathStr) => () => {
   checks.directoryExists = existsSync(pathStr);
   if (!checks.directoryExists) {
     issues.push({ severity: 'error', check: 'directoryExists', message: `Directory does not exist: ${pathStr}` });
-    return JSON.stringify({ valid: false, path: pathStr, projectName: basename(pathStr), checks, issues });
+    return JSON.stringify({ valid: false, path: pathStr, projectName: basename(pathStr), flavor: 'unknown', checks, issues });
   }
 
-  // 2. spago.lock exists
-  checks.spagoLockExists = existsSync(resolve(pathStr, 'spago.lock'));
-  if (!checks.spagoLockExists) {
-    issues.push({ severity: 'error', check: 'spagoLockExists', message: 'No spago.lock found. Run `spago build` in the project first.' });
-  }
-
-  // 3. output/ directory exists
-  const outputDir = resolve(pathStr, 'output');
-  checks.outputDirExists = existsSync(outputDir);
-  if (!checks.outputDirExists) {
-    issues.push({ severity: 'error', check: 'outputDirExists', message: 'No output/ directory. Run `spago build` to compile.' });
-  }
-
-  // 4. Count docs.json files in output/
-  if (checks.outputDirExists) {
+  // Detect flavor
+  const isPureScript = existsSync(resolve(pathStr, 'spago.lock'));
+  let isHaskell = false;
+  if (!isPureScript) {
     try {
-      const outputDirs = readdirSync(outputDir, { withFileTypes: true })
-        .filter(d => d.isDirectory());
-      let docsCount = 0;
-      for (const d of outputDirs) {
-        if (existsSync(resolve(outputDir, d.name, 'docs.json'))) {
-          docsCount++;
+      isHaskell = existsSync(resolve(pathStr, 'cabal.project'))
+        || readdirSync(pathStr).some(f => f.endsWith('.cabal'));
+    } catch (_e) { /* unreadable dir */ }
+  }
+  const flavor = isPureScript ? 'purescript' : (isHaskell ? 'haskell' : 'unknown');
+
+  if (flavor === 'purescript') {
+    checks.spagoLockExists = true;
+
+    const outputDir = resolve(pathStr, 'output');
+    checks.outputDirExists = existsSync(outputDir);
+    if (!checks.outputDirExists) {
+      issues.push({ severity: 'error', check: 'outputDirExists', message: 'No output/ directory. Run `spago build` to compile.' });
+    } else {
+      try {
+        const outputDirs = readdirSync(outputDir, { withFileTypes: true })
+          .filter(d => d.isDirectory());
+        let docsCount = 0;
+        for (const d of outputDirs) {
+          if (existsSync(resolve(outputDir, d.name, 'docs.json'))) {
+            docsCount++;
+          }
         }
+        checks.docsJsonCount = docsCount;
+        if (docsCount === 0) {
+          issues.push({ severity: 'warning', check: 'docsJsonCount', message: 'No docs.json files found in output/. The loader will still work but may miss some metadata.' });
+        }
+      } catch (_e) {
+        // If we can't read output dir, leave count at 0
       }
-      checks.docsJsonCount = docsCount;
-      if (docsCount === 0) {
-        issues.push({ severity: 'warning', check: 'docsJsonCount', message: 'No docs.json files found in output/. The loader will still work but may miss some metadata.' });
-      }
-    } catch (_e) {
-      // If we can't read output dir, leave count at 0
     }
+  } else if (flavor === 'haskell') {
+    // "lock" analogue: a cabal build plan
+    const planExists = readdirSync(pathStr)
+      .filter(d => d.startsWith('dist-newstyle'))
+      .some(d => existsSync(resolve(pathStr, d, 'cache', 'plan.json')));
+    checks.spagoLockExists = planExists;
+    if (!planExists) {
+      issues.push({ severity: 'error', check: 'spagoLockExists', message: 'No dist-newstyle*/cache/plan.json found. Run `cabal build` first.' });
+    }
+
+    // "compiled output" analogue: the hiedb index over .hie files
+    const hiedbPath = resolve(pathStr, '.hie', 'index.hiedb');
+    checks.outputDirExists = existsSync(hiedbPath);
+    if (!checks.outputDirExists) {
+      issues.push({ severity: 'error', check: 'outputDirExists', message: 'No .hie/index.hiedb. Build with -fwrite-ide-info and run `hiedb -D .hie/index.hiedb index .hie`.' });
+    } else {
+      // "modules detected" analogue: count .hie files
+      try {
+        const countHie = (dir) => {
+          let n = 0;
+          for (const e of readdirSync(dir, { withFileTypes: true })) {
+            if (e.isDirectory()) n += countHie(resolve(dir, e.name));
+            else if (e.name.endsWith('.hie')) n++;
+          }
+          return n;
+        };
+        checks.docsJsonCount = countHie(resolve(pathStr, '.hie'));
+      } catch (_e) { /* leave at 0 */ }
+    }
+  } else {
+    issues.push({ severity: 'error', check: 'spagoLockExists', message: 'Not a recognized workspace: no spago.lock (PureScript) and no cabal.project / *.cabal (Haskell).' });
   }
 
-  // 5. Loader binary exists
+  // Loader binary exists
   const loaderPath = resolveLoaderPath();
   checks.loaderBinaryExists = existsSync(loaderPath);
   if (!checks.loaderBinaryExists) {
@@ -92,6 +134,7 @@ export const validatePathJson = (pathStr) => () => {
     valid: !hasErrors,
     path: pathStr,
     projectName,
+    flavor,
     checks,
     issues
   });

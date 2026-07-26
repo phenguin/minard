@@ -20,7 +20,7 @@ import Data.String.CodeUnits as SCU
 import Data.Traversable (traverse)
 import Database.DuckDB (Database, queryAll, queryAllParams, exec, firstRow, closeDB, openDB)
 import Effect (Effect)
-import Effect.Uncurried (EffectFn2, EffectFn3, runEffectFn2, runEffectFn3, runEffectFn4)
+import Effect.Uncurried (EffectFn2, EffectFn3, EffectFn4, runEffectFn2, runEffectFn3, runEffectFn4)
 import Effect.Aff (Aff)
 import Effect.Class (liftEffect)
 import Effect.Console (log)
@@ -37,7 +37,7 @@ import API.Projects (runLoaderSync)
 -- =============================================================================
 
 -- Git log: returns JSON string with commits + hasMore
-foreign import getGitLogWithSnapshots :: EffectFn3 Int Int (Array Foreign) String
+foreign import getGitLogWithSnapshots :: EffectFn4 String Int Int (Array Foreign) String
 
 -- Ref resolution
 foreign import resolveRef :: String -> Effect String
@@ -65,10 +65,10 @@ foreign import isJsonSuccess :: String -> Boolean
 foreign import getJsonField :: EffectFn2 String String (Nullable String)
 
 -- Commit-module grid
-foreign import getCommitFilesImpl :: EffectFn3 Int Int (Array String) String
+foreign import getCommitFilesImpl :: EffectFn4 String Int Int (Array String) String
 
 -- Module numstat (per-commit line additions/deletions by module)
-foreign import getModuleNumstatImpl :: EffectFn2 Int (Array String) String
+foreign import getModuleNumstatImpl :: EffectFn3 String Int (Array String) String
 
 -- Row field access (JS objects from DuckDB query results)
 foreign import getRowString :: Foreign -> String -> String
@@ -88,6 +88,19 @@ jsonHeaders = headers
 projectRoot :: String
 projectRoot = "."
 
+-- | The repo path of the default (lowest-id) project. Git endpoints run
+-- | against this so a loaded external project (e.g. a Haskell workspace)
+-- | gets ITS history, not the server checkout's. "." = server checkout.
+defaultProjectRepoPath :: Database -> Aff String
+defaultProjectRepoPath db = do
+  rows <- queryAll db """
+    SELECT COALESCE(repo_path, '.') AS repo_path FROM projects
+    WHERE id = (SELECT MIN(id) FROM projects)
+  """
+  pure $ case rows of
+    [ row ] -> getRowString row "repo_path"
+    _ -> "."
+
 -- =============================================================================
 -- GET /api/v2/git/log?count=30&offset=0
 -- =============================================================================
@@ -99,7 +112,8 @@ getGitLog db count offset = do
     SELECT DISTINCT s.git_hash FROM snapshots s
     WHERE s.git_hash IS NOT NULL AND s.git_hash != ''
   """
-  json <- liftEffect $ runEffectFn3 getGitLogWithSnapshots count offset snapshotRows
+  repoPath <- defaultProjectRepoPath db
+  json <- liftEffect $ runEffectFn4 getGitLogWithSnapshots repoPath count offset snapshotRows
   ok' jsonHeaders json
 
 -- =============================================================================
@@ -235,7 +249,8 @@ getCommitFiles db count offset pkg = do
     ORDER BY m.name
   """ [unsafeToForeign pkg]
   let moduleNames = map (\row -> getRowString row "name") rows
-  json <- liftEffect $ runEffectFn3 getCommitFilesImpl count offset moduleNames
+  repoPath <- defaultProjectRepoPath db
+  json <- liftEffect $ runEffectFn4 getCommitFilesImpl repoPath count offset moduleNames
   ok' jsonHeaders json
 
 -- =============================================================================
@@ -251,7 +266,8 @@ getModuleNumstat db count pkg = do
     ORDER BY m.name
   """ [unsafeToForeign pkg]
   let moduleNames = map (\row -> getRowString row "name") rows
-  json <- liftEffect $ runEffectFn2 getModuleNumstatImpl count moduleNames
+  repoPath <- defaultProjectRepoPath db
+  json <- liftEffect $ runEffectFn3 getModuleNumstatImpl repoPath count moduleNames
   ok' jsonHeaders json
 
 -- =============================================================================
