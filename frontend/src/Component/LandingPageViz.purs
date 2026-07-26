@@ -70,12 +70,15 @@ handleAction :: forall m. MonadAff m => Action -> H.HalogenM State Action () Out
 handleAction = case _ of
   Initialize -> do
     liftEffect $ SystemSankey.renderSystemSankey "#system-sankey-container" 900.0 500.0
-    -- Show the actual default project's name (was a hardcoded "minard")
+    -- Show the actual default project's name (was a hardcoded "minard").
+    -- The server's default project is MIN(id); /api/v2/projects sorts by
+    -- created_at DESC, so pick the lowest id, not the first row.
     result <- H.liftAff Loader.fetchV2Projects
     case result of
-      Right projects -> case Array.head projects of
-        Just p -> H.modify_ _ { projectName = Just p.name }
-        Nothing -> pure unit
+      Right projects ->
+        case Array.head (Array.sortWith _.id projects) of
+          Just p -> H.modify_ _ { projectName = Just p.name }
+          Nothing -> pure unit
       Left _ -> pure unit
   Receive input ->
     H.modify_ _ { dataReady = input.dataReady }
