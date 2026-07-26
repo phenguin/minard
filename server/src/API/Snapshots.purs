@@ -166,6 +166,9 @@ createSnapshot dbRef bodyStr dbPath = case toMaybe (parseBody bodyStr) of
               let shortHash = SCU.take 7 hash
                   projectName = "minard-" <> shortHash
               db <- liftEffect $ Ref.read dbRef
+              -- Truncate the WAL before the loader opens the file (see
+              -- Projects.loadProject — cross-process WAL replay asserts).
+              exec db "CHECKPOINT"
               closeDB db
               result <- liftEffect $ runEffectFn4 runLoaderSync worktreePath dbPath
                 (toNullable (Just projectName))
