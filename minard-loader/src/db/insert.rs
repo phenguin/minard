@@ -824,6 +824,32 @@ pub fn append_function_calls(
     Ok(())
 }
 
+/// Bulk-insert function calls with explicit call counts (Haskell path —
+/// ref-site multiplicity is aggregated by the caller).
+pub fn append_function_calls_with_counts(
+    conn: &Connection,
+    calls: &[(i64, i64, String, String, String, bool, i64, Option<String>)], // (id, caller_module_id, caller_name, callee_module, callee_name, is_cross_module, call_count, source_span_json)
+) -> Result<()> {
+    if calls.is_empty() {
+        return Ok(());
+    }
+    let mut appender = conn.appender("function_calls")?;
+    for (id, caller_module_id, caller_name, callee_module, callee_name, is_cross_module, call_count, source_span) in calls {
+        appender.append_row(params![
+            id,
+            caller_module_id,
+            caller_name,
+            callee_module,
+            callee_name,
+            is_cross_module,
+            call_count,
+            source_span,
+        ])?;
+    }
+    appender.flush()?;
+    Ok(())
+}
+
 /// Bulk-insert re-exports via Appender (3 columns)
 pub fn append_reexports(
     conn: &Connection,

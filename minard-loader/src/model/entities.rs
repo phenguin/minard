@@ -10,6 +10,7 @@ pub enum Backend {
     Python,      // purepy
     Lua,         // pslua
     Rust,        // Rust/WASM (for projects with Cargo.toml)
+    Haskell,     // Haskell workspace (cabal + hiedb)
 }
 
 impl Backend {
@@ -20,6 +21,7 @@ impl Backend {
             Backend::Python => "python",
             Backend::Lua => "lua",
             Backend::Rust => "rust",
+            Backend::Haskell => "haskell",
         }
     }
 
@@ -29,6 +31,7 @@ impl Backend {
             "python" | "purepy" | "py" => Backend::Python,
             "lua" | "pslua" => Backend::Lua,
             "rust" | "wasm" => Backend::Rust,
+            "haskell" | "hs" | "ghc" => Backend::Haskell,
             _ => Backend::JavaScript,
         }
     }

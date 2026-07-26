@@ -23,9 +23,9 @@ pub enum Commands {
         database: PathBuf,
     },
 
-    /// Load a PureScript project into the database
+    /// Load a PureScript or Haskell project into the database
     Load {
-        /// Path to the PureScript project directory (or root for --scan)
+        /// Path to the project directory (or root for --scan)
         project_path: PathBuf,
 
         /// Path to database file
@@ -43,6 +43,14 @@ pub enum Commands {
         /// Scan for all spago.lock files in subdirectories
         #[arg(long)]
         scan: bool,
+
+        /// Haskell: path to the hiedb SQLite index (default: <root>/.hie/index.hiedb)
+        #[arg(long)]
+        hiedb: Option<PathBuf>,
+
+        /// Haskell: path to cabal's plan.json (default: newest dist-newstyle*/cache/plan.json)
+        #[arg(long)]
+        plan: Option<PathBuf>,
 
         /// Verbose output
         #[arg(short, long)]

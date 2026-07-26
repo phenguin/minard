@@ -49,6 +49,8 @@ fn main() -> anyhow::Result<()> {
             project,
             label,
             scan,
+            hiedb,
+            plan,
             verbose,
             quiet,
         } => {
@@ -63,6 +65,55 @@ fn main() -> anyhow::Result<()> {
 
             let conn = Connection::open(&database)
                 .with_context(|| format!("Failed to open database: {}", database.display()))?;
+
+            // Haskell workspace? (cabal.project / *.cabal, no spago.lock)
+            let is_haskell = !scan
+                && !project_path.join("spago.lock").exists()
+                && minard_loader::haskell::is_haskell_workspace(&project_path);
+
+            if is_haskell {
+                let progress = ProgressReporter::new(quiet);
+                let discovery = minard_loader::haskell::HaskellDiscovery::discover(
+                    &project_path,
+                    hiedb.as_deref(),
+                    plan.as_deref(),
+                )
+                .with_context(|| {
+                    format!("Failed to discover Haskell workspace: {}", project_path.display())
+                })?;
+
+                let name = project.clone().unwrap_or_else(|| {
+                    project_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("unknown")
+                        .to_string()
+                });
+
+                if !quiet {
+                    println!(
+                        "Loading Haskell workspace '{}' from {} (hiedb: {}, plan: {})",
+                        name,
+                        project_path.display(),
+                        discovery.hiedb_path.display(),
+                        discovery.plan_path.display()
+                    );
+                }
+
+                let hs_pipeline = minard_loader::haskell::pipeline::HsLoadPipeline::new(verbose);
+                hs_pipeline.init_ids(&conn)?;
+                let stats = hs_pipeline
+                    .load(&conn, &discovery, &name, label.as_deref(), &progress)
+                    .with_context(|| {
+                        format!("Failed to load Haskell workspace: {}", project_path.display())
+                    })?;
+
+                progress.finish();
+                if !quiet {
+                    println!("\n{}", stats.report());
+                }
+                return Ok(());
+            }
 
             let progress = ProgressReporter::new(quiet);
             let mut pipeline = LoadPipeline::new(verbose);
