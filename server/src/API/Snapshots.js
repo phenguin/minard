@@ -104,10 +104,11 @@ function sanitizeRefName(ref) {
 }
 
 // Resolve ref to full commit hash
-// resolveRef :: String -> Effect String
-export const resolveRef = (ref) => () => {
+// resolveRef :: EffectFn2 String String String  (repoPath, ref)
+export const resolveRef = (repoPath, ref) => {
   try {
-    return execSync(`git rev-parse "${ref}"`, { encoding: 'utf8', timeout: 5000 }).trim();
+    const cwd = resolveRepoCwd(repoPath);
+    return execSync(`git rev-parse "${ref}"`, { encoding: 'utf8', timeout: 5000, cwd }).trim();
   } catch (_) {
     return '';
   }
@@ -152,13 +153,25 @@ export const createWorktree = (hash, projectRoot) => {
 // Check if compiled output exists in a worktree
 // hasCompiledOutput :: String -> Effect Boolean
 export const hasCompiledOutput = (path) => () => {
-  return existsSync(resolve(path, 'output'));
+  // PureScript: compiled output/. Haskell: a hiedb index over .hie files.
+  return existsSync(resolve(path, 'output'))
+    || existsSync(resolve(path, '.hie', 'index.hiedb'));
 };
 
-// Run spago build in a worktree. Returns JSON result.
+// Run a build in a worktree (spago for PureScript). Returns JSON result.
+// Haskell worktrees are not auto-built: a cabal build + hiedb index is too
+// heavy to run implicitly — report an honest error instead.
 // buildInWorktree :: String -> Effect String
 export const buildInWorktree = (worktreePath) => () => {
   const start = Date.now();
+  const isHaskell = existsSync(resolve(worktreePath, 'cabal.project'));
+  if (isHaskell) {
+    return JSON.stringify({
+      success: false,
+      error: 'Haskell worktree has no .hie/index.hiedb. Build it first: cabal build (with -fwrite-ide-info) and `hiedb -D .hie/index.hiedb index .hie` in ' + worktreePath,
+      elapsedMs: Date.now() - start
+    });
+  }
   try {
     execSync('spago build', {
       cwd: worktreePath,

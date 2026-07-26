@@ -39,8 +39,8 @@ import API.Projects (runLoaderSync)
 -- Git log: returns JSON string with commits + hasMore
 foreign import getGitLogWithSnapshots :: EffectFn4 String Int Int (Array Foreign) String
 
--- Ref resolution
-foreign import resolveRef :: String -> Effect String
+-- Ref resolution (in a given repo path)
+foreign import resolveRef :: EffectFn2 String String String
 
 -- Worktree operations (return JSON result strings)
 foreign import createWorktree :: EffectFn2 String String String
@@ -130,15 +130,20 @@ createSnapshot dbRef bodyStr dbPath = case toMaybe (parseBody bodyStr) of
       liftEffect $ log $ "[Snapshots] Creating snapshot for ref: " <> ref
       let label = fromMaybe ref (toMaybe (getBodyLabel body))
 
+      -- 0. Snapshot the DEFAULT PROJECT's repo (which may be an external
+      -- workspace), not the server checkout.
+      db0 <- liftEffect $ Ref.read dbRef
+      repoPath <- defaultProjectRepoPath db0
+
       -- 1. Resolve ref to full commit hash
-      hash <- liftEffect $ resolveRef ref
+      hash <- liftEffect $ runEffectFn2 resolveRef repoPath ref
       if hash == ""
         then badRequest' jsonHeaders $ """{"error":"Could not resolve git ref: """ <> ref <> """"}"""
         else do
           liftEffect $ log $ "[Snapshots] Resolved to: " <> hash
 
           -- 2. Create worktree (detached HEAD at commit hash)
-          wtResult <- liftEffect $ runEffectFn2 createWorktree hash projectRoot
+          wtResult <- liftEffect $ runEffectFn2 createWorktree hash repoPath
           if not (isJsonSuccess wtResult)
             then do
               mErr <- liftEffect $ runEffectFn2 getJsonField wtResult "error"
