@@ -308,8 +308,8 @@ sceneFromString str
       let inner = String.drop 17 str
           pkg = String.take (String.length inner - 1) inner
       in Just (CommitModuleGrid pkg)
-  | String.take 14 str == "CoChangeCube(" =
-      let inner = String.drop 14 str
+  | String.take 13 str == "CoChangeCube(" =
+      let inner = String.drop 13 str
           pkg = String.take (String.length inner - 1) inner
       in Just (CoChangeCube pkg)
   | String.take 11 str == "PkgTreemap(" =
