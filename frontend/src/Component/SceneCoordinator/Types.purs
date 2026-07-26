@@ -32,6 +32,7 @@ module CE2.Component.SceneCoordinator.Types
   , _declarationDetailViz
   , _pkgModuleBeeswarmViz
   , _typeClassGridViz
+  , _domainLensViz
   , _moduleStructureViz
   , _modulePlanetViz
   , _moduleSignaturesViz
@@ -81,6 +82,7 @@ import CE2.Component.ModuleOverviewViz as ModuleOverviewViz
 import CE2.Component.DeclarationDetailViz as DeclarationDetailViz
 import CE2.Component.GalaxyTreemapViz as GalaxyTreemapViz
 import CE2.Component.PkgModuleBeeswarmViz as PkgModuleBeeswarmViz
+import CE2.Component.DomainLensViz as DomainLensViz
 import CE2.Component.TypeClassGridViz as TypeClassGridViz
 import CE2.Component.ModuleStructureViz as ModuleStructureViz
 import CE2.Component.ModulePlanetViz as ModulePlanetViz
@@ -293,6 +295,7 @@ type Slots =
   , declarationDetailViz :: DeclarationDetailViz.Slot Unit
   , pkgModuleBeeswarmViz :: PkgModuleBeeswarmViz.Slot Unit
   , typeClassGridViz :: H.Slot TypeClassGridViz.Query TypeClassGridViz.Output Unit
+  , domainLensViz :: H.Slot DomainLensViz.Query DomainLensViz.Output Unit
   , moduleStructureViz :: ModuleStructureViz.Slot Unit
   , modulePlanetViz :: ModulePlanetViz.Slot Unit
   , moduleSignaturesViz :: ModuleSignaturesViz.Slot Unit
@@ -337,6 +340,9 @@ _pkgModuleBeeswarmViz = Proxy
 
 _typeClassGridViz :: Proxy "typeClassGridViz"
 _typeClassGridViz = Proxy
+
+_domainLensViz :: Proxy "domainLensViz"
+_domainLensViz = Proxy
 
 _moduleStructureViz :: Proxy "moduleStructureViz"
 _moduleStructureViz = Proxy
@@ -541,6 +547,7 @@ data Action
   | HandleGitOverviewOutput GitOverviewViz.Output
   | HandlePackageReportOutput PackageReportViz.Output
   | HandleTypeClassGridOutput TypeClassGridViz.Output
+  | HandleDomainLensOutput DomainLensViz.Output
   | HandleNamespaceTreeOutput NamespaceTreeViz.Output
   | HandleAnnotationReportOutput AnnotationReportViz.Output
   | HandleLandingPageOutput LandingPageViz.Output

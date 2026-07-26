@@ -27,7 +27,8 @@ import Data.Array as Array
 import Data.Foldable (foldl)
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, maybe)
+import Data.String as String
 import Data.Set (Set)
 import Data.Set as Set
 import Data.Tuple (Tuple(..))
@@ -62,6 +63,7 @@ themeForScene = case _ of
   ModuleSignatures _ _ -> MistTheme
   GitOverview -> DaylightTheme
   TypeClassGrid -> MidnightTheme
+  DomainLens -> DaylightTheme
   NamespaceTree -> DaylightTheme
   PackageReport -> DaylightTheme
   AnnotationReport -> DaylightTheme
@@ -108,6 +110,7 @@ canonicalStateCode state = case state.scene of
   GitOverview -> "Git"
 
   TypeClassGrid -> "T"
+  DomainLens -> "DL"
   NamespaceTree -> "N"
 
   PackageReport -> "PR"
@@ -260,6 +263,15 @@ computePackageReachability targetPkg bundleModule allImports allModules =
           Tuple mod (Set.intersection (fromMaybe Set.empty (Map.lookup mod importsOf)) targetMods)
       }
 
+    -- Test packages import nearly everything; letting them mint entry
+    -- points drowns the library-mode signal, so they don't count as
+    -- "external users" (UNREACHABLE stays a genuine dead-export marker).
+    isTestPkg :: String -> Boolean
+    isTestPkg pkg =
+      String.contains (String.Pattern "-test") pkg
+        || String.contains (String.Pattern "test-") pkg
+        || String.contains (String.Pattern "-spec") pkg
+
     entryPoints = case bundleModule of
       Just mainMod | Set.member mainMod targetMods ->
         Set.singleton mainMod
@@ -267,6 +279,7 @@ computePackageReachability targetPkg bundleModule allImports allModules =
         foldl (\acc imp ->
           let importerPkg = Map.lookup imp.moduleName modToPkg
           in if importerPkg /= Just targetPkg
+               && maybe true (not <<< isTestPkg) importerPkg
              then foldl (\a imported ->
                     if Set.member imported targetMods
                     then Set.insert imported a

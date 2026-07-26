@@ -170,6 +170,10 @@ prepareSceneData state = case state.scene of
       Nothing ->
         log "[SceneCoordinator] No v2Data for PkgModuleBeeswarm"
 
+  DomainLens ->
+    -- Self-fetching component; nothing to prepare.
+    log "[SceneCoordinator] DomainLens"
+
   TypeClassGrid -> do
     log "[SceneCoordinator] TypeClassGrid"
     case state.typeClassStats of

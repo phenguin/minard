@@ -99,6 +99,17 @@ module CE2.Data.Loader
   , ValidationIssue
   , LoadResult
   , fetchV2Projects
+  , fetchDomainSummary
+  , DomainSummary
+  , DomainConcept
+  , DomainPath
+  , DomainSegment
+  , DomainNode
+  , DomainAnchor
+  , DomainModuleCount
+  , DomainMatrixRow
+  , DomainTopDecl
+  , DomainInstanceRow
   , validateProjectPath
   , loadProject
   , deleteProject
@@ -2044,3 +2055,69 @@ fetchModuleNumstat count pkg = do
     json <- result
     response :: NumstatResponse <- decodeJson json # mapLeft printJsonDecodeError
     Right response.commits
+
+-- =============================================================================
+-- Domain lens (config-driven concept analytics; /api/v2/domain/summary)
+-- =============================================================================
+
+type DomainNode =
+  { moduleName :: String
+  , decl :: String
+  , kind :: Maybe String        -- Nothing: non-exported helper on the path
+  , sig :: Maybe String
+  , chips :: Array String       -- capability symbols from the capture concept
+  }
+
+type DomainAnchor = { moduleName :: String, decl :: String }
+
+type DomainSegment =
+  { from :: DomainAnchor
+  , to :: DomainAnchor
+  , found :: Boolean
+  , nodes :: Array DomainNode
+  }
+
+type DomainPath =
+  { id :: String
+  , name :: String
+  , description :: String
+  , segments :: Array DomainSegment
+  }
+
+type DomainModuleCount = { moduleName :: String, n :: Int }
+
+type DomainMatrixRow = { moduleName :: String, counts :: Object Int, total :: Int }
+
+type DomainTopDecl = { name :: String, moduleName :: String, sig :: String }
+
+type DomainInstanceRow = { clazz :: String, instanceName :: String, moduleName :: String }
+
+type DomainConcept =
+  { id :: String
+  , name :: String
+  , kind :: String
+  , description :: String
+  , total :: Int
+  , modules :: Array DomainModuleCount
+  , symbols :: Maybe (Array String)
+  , matrix :: Maybe (Array DomainMatrixRow)
+  , top :: Maybe (Array DomainTopDecl)
+  , instances :: Maybe (Array DomainInstanceRow)
+  , error :: Maybe String
+  }
+
+type DomainSummary =
+  { configured :: Boolean
+  , reason :: Maybe String
+  , configPath :: Maybe String
+  , concepts :: Array DomainConcept
+  , criticalPaths :: Array DomainPath
+  }
+
+fetchDomainSummary :: Aff (Either String DomainSummary)
+fetchDomainSummary = do
+  result <- fetchJson (apiBaseUrl <> "/api/v2/domain/summary")
+  pure $ do
+    json <- result
+    summary :: DomainSummary <- decodeJson json # mapLeft printJsonDecodeError
+    Right summary

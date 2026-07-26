@@ -44,6 +44,7 @@ data Scene
   | ModuleStructure String String -- Module structure view: diagrams + annotations (pkg, module)
   | ModuleSignatures String String -- Type signatures + git blame ribbon (pkg, module)
   | TypeClassGrid                   -- Grid view of all type classes with method/instance counts
+  | DomainLens                      -- Config-driven domain concept analytics (minard-domain.json)
   | NamespaceTree                   -- Horizontal tidy tree of module namespace hierarchy
   | PackageReport                   -- Package-level report cards with metrics + annotations
   | AnnotationReport                -- Interactive annotation report view
@@ -72,6 +73,7 @@ instance showScene :: Show Scene where
   show (ModuleStructure pkg mod) = "ModuleStructure(" <> pkg <> "," <> mod <> ")"
   show (ModuleSignatures pkg mod) = "ModuleSignatures(" <> pkg <> "," <> mod <> ")"
   show TypeClassGrid = "TypeClassGrid"
+  show DomainLens = "DomainLens"
   show NamespaceTree = "NamespaceTree"
   show PackageReport = "PackageReport"
   show AnnotationReport = "AnnotationReport"
@@ -100,6 +102,7 @@ parentScene = case _ of
   ModuleStructure pkg _ -> PkgTreemap pkg                -- Back to package treemap
   ModuleSignatures pkg mod -> ModuleStructure pkg mod   -- Back to module structure
   TypeClassGrid -> GalaxyTreemap           -- Type class view returns to galaxy
+  DomainLens -> GalaxyTreemap              -- Domain lens returns to galaxy
   NamespaceTree -> GalaxyTreemap           -- Namespace tree returns to galaxy
   PackageReport -> ProjectManagement        -- Package report returns to landing
   AnnotationReport -> PackageReport         -- Module report returns to package report
@@ -156,6 +159,7 @@ sceneBreadcrumbs = case _ of
 
   -- Deferred views
   TypeClassGrid       -> [mapsSeg, { kind: "", label: "Types", scene: TypeClassGrid }]
+  DomainLens          -> [{ kind: "", label: "Domain", scene: DomainLens }]
   NamespaceTree       -> [mapsSeg, { kind: "", label: "Namespaces", scene: NamespaceTree }]
   where
     mapsSeg = { kind: "", label: "Maps", scene: GalaxyTreemap }
@@ -182,6 +186,7 @@ sceneLabel = case _ of
   ModuleStructure _ mod -> shortModuleName mod
   ModuleSignatures _ mod -> shortModuleName mod <> " Signatures"
   TypeClassGrid -> "Type Classes"
+  DomainLens -> "Domain"
   NamespaceTree -> "Namespace Tree"
   PackageReport -> "Package Report"
   AnnotationReport -> "Annotations"
@@ -283,6 +288,7 @@ sceneFromString str
   | str == "GalaxyBeeswarm" = Just GalaxyBeeswarm
   | str == "SolarSwarm" = Just SolarSwarm
   | str == "TypeClassGrid" = Just TypeClassGrid
+  | str == "DomainLens" = Just DomainLens
   | str == "NamespaceTree" = Just NamespaceTree
   | str == "PackageReport" = Just PackageReport
   | str == "AnnotationReport" = Just AnnotationReport
