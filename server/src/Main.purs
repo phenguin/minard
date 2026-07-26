@@ -17,6 +17,7 @@ import HTTPurple.Headers (headers)
 import Routing.Duplex (RouteDuplex', root, path, int, segment)
 import Routing.Duplex.Generic (noArgs, sum)
 import API.Annotations as Annotations
+import API.Domain as Domain
 import API.Projects as Projects
 import API.Snapshots as Snapshots
 import API.Unified as Unified
@@ -58,6 +59,7 @@ data Route
   | V2PolyglotSummary
   -- Type system analysis
   | V2TypeClassStats
+  | V2DomainSummary
   -- Git
   | V2GitStatus
   -- Declaration usage (cross-module call graph)
@@ -113,6 +115,7 @@ route = root $ sum
   , "V2Search": path "api/v2/search" segment
   , "V2PolyglotSummary": path "api/v2/polyglot-summary" noArgs
   , "V2TypeClassStats": path "api/v2/type-class-stats" noArgs
+  , "V2DomainSummary": path "api/v2/domain/summary" noArgs
   , "V2GitStatus": path "api/v2/git/status" noArgs
   , "V2GetDeclarationUsage": path "api/v2/declaration-usage" noArgs
   , "V2GetModuleSource": path "api/v2/module-source" noArgs
@@ -279,6 +282,7 @@ main = launchAff_ do
       V2Search q -> Unified.searchAll db q
       V2PolyglotSummary -> Unified.getPolyglotSummary db
       V2TypeClassStats -> Unified.getTypeClassStats db
+      V2DomainSummary -> Domain.getDomainSummary db
       V2GitStatus -> Unified.getGitStatus db
       V2GetDeclarationUsage ->
         let mModule = Object.lookup "module" query
