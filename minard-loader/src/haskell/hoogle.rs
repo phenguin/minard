@@ -30,8 +30,9 @@ pub struct HoogleInstance {
 
 #[derive(Debug, Default)]
 pub struct HoogleDb {
-    /// (module, bare name) -> entry
-    pub entries: HashMap<(String, String), HoogleEntry>,
+    /// (module, bare name) -> entries (same name can repeat in a module,
+    /// e.g. record fields of different types)
+    pub entries: HashMap<(String, String), Vec<HoogleEntry>>,
     /// module -> doc
     pub module_docs: HashMap<String, String>,
     /// module -> instances declared there
@@ -50,7 +51,19 @@ impl HoogleDb {
     }
 
     pub fn lookup(&self, module: &str, name: &str) -> Option<&HoogleEntry> {
-        self.entries.get(&(module.to_string(), name.to_string()))
+        self.entries
+            .get(&(module.to_string(), name.to_string()))
+            .and_then(|v| v.first())
+    }
+
+    /// Lookup preferring the entry whose signature mentions `parent` (for
+    /// record fields: `[maxTokens] :: InferenceParams -> Int`).
+    pub fn lookup_for_parent(&self, module: &str, name: &str, parent: &str) -> Option<&HoogleEntry> {
+        let entries = self.entries.get(&(module.to_string(), name.to_string()))?;
+        entries
+            .iter()
+            .find(|e| e.signature.contains(&format!(":: {} ->", parent)))
+            .or_else(|| entries.first())
     }
 
     fn parse(&mut self, content: &str) {
@@ -107,7 +120,8 @@ impl HoogleDb {
                 };
                 self.entries
                     .entry((mn.clone(), name))
-                    .or_insert(entry);
+                    .or_default()
+                    .push(entry);
             }
             doc.clear();
         }

@@ -440,6 +440,7 @@ impl HsLoadPipeline {
             let exports = exports_by_file.get(&hm.hie_file);
             let mut top_decl_ids: HashMap<String, i64> = HashMap::new(); // bare name -> decl id
             let mut seen_decl_names: HashSet<String> = HashSet::new();
+            let mut seen_children: HashSet<(String, String, String)> = HashSet::new();
             let mut pending_children: Vec<(String, ChildDeclaration)> = Vec::new(); // (parent bare name, child)
 
             if let Some(exports) = exports {
@@ -514,19 +515,29 @@ impl HsLoadPipeline {
                             top_decl_ids.insert(bare, decl_id);
                         }
                         Some(ref parent_occ) => {
-                            // Child: constructor (c:/t: parent) or class member.
+                            // Child: constructor, class member, or record field
+                            // (field occs are namespaced f<Owner>:name).
                             let parent_bare = occ::bare(parent_occ).to_string();
                             let child_kind = if occ::is_constructor(&e.occ) {
                                 "constructor"
                             } else if e.occ.starts_with("v:") {
                                 "class_member"
+                            } else if occ::namespace(&e.occ).starts_with('f') {
+                                "field"
                             } else {
-                                // record fields etc. — treat as class_member-ish; skip
                                 continue;
                             };
+                            if !seen_children.insert((
+                                parent_bare.clone(),
+                                bare.clone(),
+                                child_kind.to_string(),
+                            )) {
+                                continue;
+                            }
                             let span = decl_spans.get(e.occ.as_str());
-                            let sig = hoogle
-                                .lookup(&hm.module, &bare)
+                            let hoogle_entry =
+                                hoogle.lookup_for_parent(&hm.module, &bare, &parent_bare);
+                            let sig = hoogle_entry
                                 .map(|h| clean_signature(&h.signature))
                                 .or_else(|| {
                                     lines.as_deref().and_then(|l| {
@@ -535,9 +546,7 @@ impl HsLoadPipeline {
                                         })
                                     })
                                 });
-                            let comments = hoogle
-                                .lookup(&hm.module, &bare)
-                                .and_then(|h| h.doc.clone());
+                            let comments = hoogle_entry.and_then(|h| h.doc.clone());
                             pending_children.push((
                                 parent_bare,
                                 ChildDeclaration {

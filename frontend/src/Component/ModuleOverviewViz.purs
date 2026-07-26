@@ -176,6 +176,14 @@ renderDeclarationEntry state decl =
             [ HP.style "font-size: 11px; color: #0E4C8A; margin-top: 3px; margin-left: 18px; white-space: pre-wrap; word-break: break-all;" ]
             [ HH.text $ ":: " <> sig ]
         Nothing -> HH.text ""
+    , case decl.comments of
+        Just doc | doc /= "" ->
+          HH.div
+            [ HP.style "font-size: 11px; color: #6b6558; margin-top: 3px; margin-left: 18px; line-height: 1.45;"
+            , HP.title doc
+            ]
+            [ HH.text doc ]
+        _ -> HH.text ""
     ]
 
 -- =============================================================================

@@ -131,6 +131,8 @@ type State =
   , hoveredCommit :: Maybe String    -- highlighted commit hash (from blame or dot hover)
   , hoveredDeclName :: Maybe String  -- hovered declaration name (for tooltip + blame highlight)
   , allDeclNames :: Array String     -- all declaration names including internals from calls
+  , moduleDoc :: Maybe String        -- haddock module doc (fetched)
+  , docExpanded :: Boolean
   }
 
 data Action
@@ -141,6 +143,7 @@ data Action
   | HoverBlame (Maybe String)     -- commit hash from blame ribbon
   | HoverDecl (Maybe String)      -- declaration name from dot cloud
   | NavigateToGit
+  | ToggleModuleDoc
   | HandleSignaturesOutput SignaturesViz.Output
   | HandleDependenciesOutput UsageGraphViz.Output
   | HandleLayersOutput LayerDiagramPanel.Output
@@ -177,6 +180,8 @@ initialState input =
   , hoveredCommit: Nothing
   , hoveredDeclName: Nothing
   , allDeclNames: buildAllDeclNames input
+  , moduleDoc: Nothing
+  , docExpanded: false
   }
 
 -- =============================================================================
@@ -189,6 +194,17 @@ render state =
     [ HP.style "display: flex; flex-direction: column; width: 100%; height: 100%; overflow: hidden;" ]
     [ -- Header: panel toggles + sparkline (merged row)
       renderPanelBar state
+    -- Module-level haddock doc (click to expand)
+    , case state.moduleDoc of
+        Just doc | doc /= "" ->
+          HH.div
+            [ HP.style $ "padding: 6px 16px; border-bottom: 1px solid #e8e4d8; background: #fdfcf8; font-size: 11px; line-height: 1.5; color: #555; white-space: pre-wrap; font-family: system-ui, sans-serif; cursor: pointer; overflow: hidden; "
+                <> (if state.docExpanded then "" else "max-height: 3.2em;")
+            , HE.onClick \_ -> ToggleModuleDoc
+            , HP.title (if state.docExpanded then "click to collapse" else "click to expand the module documentation")
+            ]
+            [ HH.text doc ]
+        _ -> HH.text ""
     -- Sparkline row: git corner label + sparkline strip
     , HH.div
         [ HP.style "display: flex; flex-shrink: 0;" ]
@@ -688,6 +704,9 @@ handleAction = case _ of
     when (panel == PanelDependencies && not (Set.member panel newPanels)) do
       H.modify_ _ { focusedDeclaration = Nothing }
 
+  ToggleModuleDoc ->
+    H.modify_ \st -> st { docExpanded = not st.docExpanded }
+
   FocusDeclaration mDecl -> do
     H.modify_ _ { focusedDeclaration = mDecl }
     case mDecl of
@@ -802,6 +821,15 @@ loadModuleData input = do
     case blameResult of
       Right blame -> H.modify_ _ { blameData = Just blame, blameLoading = false }
       Left _ -> H.modify_ _ { blameLoading = false }
+  -- Fetch module-level haddock doc
+  void $ H.fork do
+    case Map.lookup input.moduleName input.moduleNameToId of
+      Just mid -> do
+        r <- liftAff $ Loader.fetchV2Module mid
+        case r of
+          Right m -> H.modify_ _ { moduleDoc = m.comments }
+          Left _ -> pure unit
+      Nothing -> pure unit
   -- Fetch sparkline
   void $ H.fork do
     -- Find the package name for numstat fetch

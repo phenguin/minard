@@ -60,6 +60,8 @@ data Route
   -- Type system analysis
   | V2TypeClassStats
   | V2DomainSummary
+  | V2DomainDecl
+  | V2DomainOrientation
   -- Git
   | V2GitStatus
   -- Declaration usage (cross-module call graph)
@@ -116,6 +118,8 @@ route = root $ sum
   , "V2PolyglotSummary": path "api/v2/polyglot-summary" noArgs
   , "V2TypeClassStats": path "api/v2/type-class-stats" noArgs
   , "V2DomainSummary": path "api/v2/domain/summary" noArgs
+  , "V2DomainDecl": path "api/v2/domain/decl" noArgs
+  , "V2DomainOrientation": path "api/v2/domain/orientation" noArgs
   , "V2GitStatus": path "api/v2/git/status" noArgs
   , "V2GetDeclarationUsage": path "api/v2/declaration-usage" noArgs
   , "V2GetModuleSource": path "api/v2/module-source" noArgs
@@ -283,6 +287,12 @@ main = launchAff_ do
       V2PolyglotSummary -> Unified.getPolyglotSummary db
       V2TypeClassStats -> Unified.getTypeClassStats db
       V2DomainSummary -> Domain.getDomainSummary db
+      V2DomainOrientation -> Domain.getDomainOrientation db
+      V2DomainDecl ->
+        case Object.lookup "name" query of
+          Just declName ->
+            Domain.getDomainDecl db (fromMaybe "" (Object.lookup "module" query)) declName
+          Nothing -> ok "{ \"error\": \"name query param required\" }"
       V2GitStatus -> Unified.getGitStatus db
       V2GetDeclarationUsage ->
         let mModule = Object.lookup "module" query

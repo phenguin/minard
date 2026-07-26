@@ -69,7 +69,11 @@ async function getDomainSummary(db) {
 
   const criticalPaths = await runCriticalPaths(db, wsScope, cfg, concepts);
 
-  return JSON.stringify({ configured: true, projectId, configPath: cfgPath, concepts, criticalPaths });
+  const tour = (cfg.tour || []).map((st) => ({
+    title: st.title || '', prose: st.prose || '',
+    target: st.target ? { moduleName: st.target.module || '', decl: st.target.decl || '' } : null
+  }));
+  return JSON.stringify({ configured: true, projectId, configPath: cfgPath, concepts, criticalPaths, tour });
 }
 
 async function runConcept(db, wsScope, c) {
@@ -151,6 +155,36 @@ async function runConcept(db, wsScope, c) {
       total: rows.length,
       modules: [...perModule.entries()].map(([moduleName, n]) => ({ moduleName, n })).sort((a, b) => b.n - a.n),
       instances: rows };
+  }
+
+  if (c.kind === 'decl-set') {
+    const decls = [];
+    for (const seed of c.decls || []) {
+      const rows = await q(db, `
+        SELECT m.name AS moduleName, d.name AS name, d.kind AS kind,
+               d.type_signature AS sig, d.comments AS doc,
+               (SELECT COUNT(DISTINCT fc.caller_module_id || '.' || fc.caller_name)
+                FROM function_calls fc
+                WHERE fc.callee_module = m.name AND fc.callee_name = d.name) AS callers,
+               (SELECT COUNT(*) FROM function_calls fc
+                WHERE fc.caller_module_id = m.id AND fc.caller_name = d.name) AS callees
+        FROM declarations d JOIN modules m ON d.module_id = m.id
+        WHERE m.package_version_id IN (${wsScope})
+          AND m.name = '${esc(seed.module)}' AND d.name = '${esc(seed.decl)}'
+        LIMIT 1`);
+      if (rows.length) {
+        const r = rows[0];
+        decls.push({
+          label: seed.label || r.name, moduleName: r.moduleName, name: r.name,
+          kind: r.kind, sig: r.sig, doc: r.doc,
+          callers: Number(r.callers), callees: Number(r.callees)
+        });
+      } else {
+        decls.push({ label: seed.label || seed.decl, moduleName: seed.module, name: seed.decl,
+          kind: null, sig: null, doc: 'not found in the loaded snapshot', callers: 0, callees: 0 });
+      }
+    }
+    return { ...base, total: decls.length, modules: [], decls };
   }
 
   return { ...base, error: 'unknown concept kind: ' + c.kind, total: 0, modules: [] };
@@ -237,4 +271,361 @@ async function runCriticalPaths(db, wsScope, cfg, concepts) {
     results.push({ id: p.id, name: p.name, description: p.description || '', segments });
   }
   return results;
+}
+
+// ============================================================================
+// Explorer: single-declaration deep detail (+ name resolution)
+// GET /api/v2/domain/decl?name=N[&module=M]
+// ============================================================================
+
+export function getDomainDeclJson_(db) {
+  return function (moduleName) {
+    return function (declName) {
+      return function () {
+        return getDomainDecl(db, moduleName || null, declName).catch((e) =>
+          JSON.stringify({ found: false, reason: 'lookup failed: ' + e.message }));
+      };
+    };
+  };
+}
+
+async function getDomainDecl(db, moduleName, declName) {
+  const proj = await q(db,
+    "SELECT id, COALESCE(repo_path, '.') AS repo_path FROM projects WHERE id = (SELECT MIN(id) FROM projects)");
+  if (!proj.length) return JSON.stringify({ found: false, reason: 'no projects loaded' });
+  const projectId = Number(proj[0].id);
+  const wsScope = `
+    SELECT pv.id FROM package_versions pv
+    JOIN snapshot_packages sp ON sp.package_version_id = pv.id
+    WHERE sp.snapshot_id = (SELECT MAX(id) FROM snapshots WHERE project_id = ${projectId})
+      AND pv.source = 'workspace'`;
+
+  // Capability chip pattern from the repo's domain config (best effort).
+  let chipRe = null;
+  try {
+    const repoPath = proj[0].repo_path === '.' || !proj[0].repo_path
+      ? process.cwd().replace(/\/server$/, '') : proj[0].repo_path;
+    const cfg = JSON.parse(readFileSync(resolve(repoPath, 'minard-domain.json'), 'utf8'));
+    const capture = (cfg.concepts || []).find((c) => c.kind === 'signature-capture');
+    if (capture) chipRe = new RegExp(capture.pattern, 'g');
+  } catch (_e) { /* no config, no chips */ }
+
+  // Resolve the declaration (by module+name, or by unique name).
+  const whereMod = moduleName ? `AND m.name = '${esc(moduleName)}'` : '';
+  const declQuery = (modClause) => q(db, `
+    SELECT d.id AS declId, m.id AS moduleId, m.name AS moduleName, d.name AS name,
+           d.kind AS kind, d.type_signature AS sig, d.comments AS doc
+    FROM declarations d JOIN modules m ON d.module_id = m.id
+    WHERE m.package_version_id IN (${wsScope}) AND d.name = '${esc(declName)}' ${modClause}
+    ORDER BY CASE d.kind
+      WHEN 'data' THEN 0 WHEN 'newtype' THEN 1 WHEN 'type_synonym' THEN 2
+      WHEN 'type_class' THEN 3 ELSE 4 END, m.name`);
+  let cands = await declQuery(whereMod);
+  let viaBarrel = null;
+  if (!cands.length && moduleName) {
+    // Barrel module? Follow re-exports to the defining module.
+    const reex = await q(db, `
+      SELECT DISTINCT mr.source_module AS src
+      FROM module_reexports mr
+      JOIN modules m ON m.id = mr.module_id
+      WHERE m.package_version_id IN (${wsScope}) AND m.name = '${esc(moduleName)}'
+        AND mr.declaration_name = '${esc(declName)}'`);
+    if (reex.length) {
+      cands = await declQuery(`AND m.name = '${esc(reex[0].src)}'`);
+      if (cands.length) viaBarrel = moduleName;
+    }
+  }
+  if (!cands.length) {
+    // Fall back to name-only resolution (helps types re-exported under aliases).
+    cands = await declQuery('');
+    if (cands.length && moduleName) viaBarrel = moduleName;
+  }
+  if (!cands.length) return JSON.stringify({ found: false, reason: 'not found: ' + declName });
+  const d = cands[0];
+
+  const chips = (sig) => {
+    if (!chipRe || !sig) return [];
+    const out = new Set();
+    for (const m of sig.matchAll(chipRe)) out.add(m[1]);
+    return [...out];
+  };
+
+  const children = await q(db, `
+    SELECT cd.name AS name, cd.kind AS kind, cd.type_signature AS sig, cd.comments AS doc
+    FROM child_declarations cd
+    WHERE cd.declaration_id = ${Number(d.declId)}
+    ORDER BY CASE cd.kind WHEN 'constructor' THEN 0 WHEN 'field' THEN 1 ELSE 2 END, cd.name`);
+
+  const callers = await q(db, `
+    SELECT m.name AS moduleName, fc.caller_name AS name, COUNT(*) AS n,
+           MAX(d2.type_signature) AS sig
+    FROM function_calls fc
+    JOIN modules m ON fc.caller_module_id = m.id
+    LEFT JOIN declarations d2 ON d2.module_id = m.id AND d2.name = fc.caller_name
+    WHERE m.package_version_id IN (${wsScope})
+      AND fc.callee_module = '${esc(d.moduleName)}' AND fc.callee_name = '${esc(declName)}'
+    GROUP BY 1, 2 ORDER BY n DESC, 1, 2 LIMIT 40`);
+
+  const callees = await q(db, `
+    SELECT fc.callee_module AS moduleName, fc.callee_name AS name,
+           SUM(fc.call_count) AS n, fc.is_cross_module AS cross,
+           MAX(d2.type_signature) AS sig
+    FROM function_calls fc
+    JOIN modules m ON fc.caller_module_id = m.id
+    LEFT JOIN modules m2 ON m2.name = fc.callee_module AND m2.package_version_id IN (${wsScope})
+    LEFT JOIN declarations d2 ON d2.module_id = m2.id AND d2.name = fc.callee_name
+    WHERE m.id = ${Number(d.moduleId)} AND fc.caller_name = '${esc(declName)}'
+    GROUP BY 1, 2, 4 ORDER BY n DESC, 1, 2 LIMIT 60`);
+
+  // Which callee modules are internal (workspace) — internal ones are navigable.
+  const internalMods = new Set(
+    (await q(db, `SELECT name FROM modules WHERE package_version_id IN (${wsScope})`)).map((r) => r.name));
+
+  return JSON.stringify({
+    found: true,
+    viaBarrel,
+    declaration: {
+      moduleName: d.moduleName, name: d.name, kind: d.kind,
+      sig: d.sig, doc: d.doc, chips: chips(d.sig)
+    },
+    candidates: cands.length > 1
+      ? cands.slice(1).map((c) => ({ moduleName: c.moduleName, name: c.name, kind: c.kind }))
+      : [],
+    children: children.map((c) => ({ name: c.name, kind: c.kind, sig: c.sig, doc: c.doc })),
+    callers: callers.map((r) => ({ moduleName: r.moduleName, name: r.name, n: Number(r.n), sig: r.sig, internal: true })),
+    callees: callees.map((r) => ({ moduleName: r.moduleName, name: r.name, n: Number(r.n), sig: r.sig, internal: internalMods.has(r.moduleName) }))
+  });
+}
+
+// ============================================================================
+// Orientation: computed "what matters here" — the core, key interfaces,
+// key types, periphery. GET /api/v2/domain/orientation
+// ============================================================================
+
+export function getDomainOrientationJson_(db) {
+  return function () {
+    return getDomainOrientation(db).catch((e) =>
+      JSON.stringify({ ok: false, reason: 'orientation failed: ' + e.message }));
+  };
+}
+
+const firstSentences = (doc, n = 2) => {
+  if (!doc) return null;
+  const flat = String(doc).replace(/\s+/g, ' ').trim();
+  const parts = flat.split(/(?<=\.)\s+/);
+  return parts.slice(0, n).join(' ');
+};
+
+async function getDomainOrientation(db) {
+  const proj = await q(db,
+    "SELECT id FROM projects WHERE id = (SELECT MIN(id) FROM projects)");
+  if (!proj.length) return JSON.stringify({ ok: false, reason: 'no projects loaded' });
+  const projectId = Number(proj[0].id);
+  const wsScope = `
+    SELECT pv.id FROM package_versions pv
+    JOIN snapshot_packages sp ON sp.package_version_id = pv.id
+    WHERE sp.snapshot_id = (SELECT MAX(id) FROM snapshots WHERE project_id = ${projectId})
+      AND pv.source = 'workspace'`;
+  // Role scoping: rankings answer "what matters in the PRODUCT" — test and
+  // example packages pollute every metric (a third of forge's modules are
+  // tests), so they are excluded from the ranked sets.
+  const coreScope = wsScope + `
+      AND pv.name NOT SIMILAR TO '.*(test|spec|tests).*'
+      AND pv.name NOT SIMILAR TO '.*(example|demo).*'`;
+
+  // ---- Core modules: ranked by who depends on them ----
+  // afferent imports + distinct calling modules + a churn signal, LOC-aware.
+  const core = await q(db, `
+    WITH ws_mods AS (
+      SELECT m.id, m.name, m.comments, m.loc, pv.name AS pkg
+      FROM modules m JOIN package_versions pv ON m.package_version_id = pv.id
+      WHERE m.package_version_id IN (${coreScope})
+    ),
+    callin AS (
+      SELECT fc.callee_module AS name, COUNT(DISTINCT fc.caller_module_id) AS caller_mods
+      FROM function_calls fc
+      JOIN modules cm ON cm.id = fc.caller_module_id
+      WHERE cm.package_version_id IN (${coreScope}) AND fc.is_cross_module
+      GROUP BY 1
+    )
+    SELECT w.name AS moduleName, w.pkg AS packageName, w.comments AS doc, w.loc AS loc,
+           COALESCE(mm.afferent_coupling, 0) AS afferent,
+           COALESCE(c.caller_mods, 0) AS callerMods,
+           COALESCE(mm.commit_count, 0) AS commits,
+           (COALESCE(mm.afferent_coupling, 0) * 2 + COALESCE(c.caller_mods, 0) * 3
+             + LEAST(COALESCE(mm.commit_count, 0), 15)) AS score
+    FROM ws_mods w
+    LEFT JOIN module_metrics mm ON mm.module_id = w.id
+    LEFT JOIN callin c ON c.name = w.name
+    ORDER BY score DESC
+    LIMIT 10`);
+
+  // ---- Key interfaces: exported values ranked by distinct calling modules ----
+  const keyValues = await q(db, `
+    SELECT fc.callee_module AS moduleName, fc.callee_name AS name,
+           COUNT(DISTINCT fc.caller_module_id) AS callerMods,
+           SUM(fc.call_count) AS sites,
+           MAX(d.type_signature) AS sig, MAX(d.comments) AS doc
+    FROM function_calls fc
+    JOIN modules cm ON cm.id = fc.caller_module_id
+    JOIN modules dm ON dm.name = fc.callee_module AND dm.package_version_id IN (${wsScope})
+    JOIN package_versions dpv ON dpv.id = dm.package_version_id
+    JOIN declarations d ON d.module_id = dm.id AND d.name = fc.callee_name AND d.kind IN ('value', 'foreign')
+    WHERE cm.package_version_id IN (${coreScope}) AND fc.is_cross_module
+      AND dpv.name NOT LIKE '%test%' AND dpv.name NOT LIKE '%spec%'
+    GROUP BY 1, 2
+    ORDER BY callerMods DESC, sites DESC
+    LIMIT 14`);
+
+  // ---- Key types: type declarations most mentioned across signatures ----
+  const typeDecls = await q(db, `
+    SELECT d.id AS declId, d.name AS name, m.name AS moduleName, d.kind AS kind, d.comments AS doc
+    FROM declarations d JOIN modules m ON d.module_id = m.id
+    WHERE m.package_version_id IN (${coreScope})
+      AND d.kind IN ('data', 'newtype', 'type_synonym', 'type_class')`);
+  const sigs = await q(db, `
+    SELECT m.name AS moduleName, d.type_signature AS sig
+    FROM declarations d JOIN modules m ON d.module_id = m.id
+    WHERE m.package_version_id IN (${coreScope}) AND d.type_signature IS NOT NULL`);
+  const childCounts = await q(db, `
+    SELECT cd.declaration_id AS id, cd.kind AS kind, COUNT(*) AS n
+    FROM child_declarations cd
+    JOIN declarations d ON d.id = cd.declaration_id
+    JOIN modules m ON d.module_id = m.id
+    WHERE m.package_version_id IN (${wsScope})
+    GROUP BY 1, 2`);
+  const childMap = new Map();
+  for (const r of childCounts) {
+    const k = Number(r.id);
+    if (!childMap.has(k)) childMap.set(k, {});
+    childMap.get(k)[r.kind] = Number(r.n);
+  }
+  // Count distinct modules whose signatures mention each type name.
+  const typeNames = new Map(typeDecls.map((t) => [t.name, t]));
+  const mentions = new Map(); // name -> Set(module)
+  for (const s of sigs) {
+    if (!s.sig) continue;
+    for (const tok of s.sig.split(/[^A-Za-z0-9_']+/)) {
+      if (typeNames.has(tok)) {
+        if (!mentions.has(tok)) mentions.set(tok, new Set());
+        mentions.get(tok).add(s.moduleName);
+      }
+    }
+  }
+  const keyTypes = [...mentions.entries()]
+    .map(([name, mods]) => {
+      const t = typeNames.get(name);
+      const ch = childMap.get(Number(t.declId)) || {};
+      return { name, moduleName: t.moduleName, kind: t.kind,
+        doc: firstSentences(t.doc), mentioningModules: mods.size,
+        fields: ch.field || 0, constructors: ch.constructor || 0 };
+    })
+    .sort((a, b) => b.mentioningModules - a.mentioningModules)
+    .slice(0, 14);
+
+  // ---- Periphery: workspace modules nothing imports or calls into ----
+  const periphery = await q(db, `
+    WITH ws_mods AS (
+      SELECT m.id, m.name, m.comments, m.loc, pv.name AS pkg, pv.bundle_module AS bundle
+      FROM modules m JOIN package_versions pv ON m.package_version_id = pv.id
+      WHERE m.package_version_id IN (${coreScope})
+    )
+    SELECT w.name AS moduleName, w.pkg AS packageName, w.comments AS doc, w.loc AS loc,
+           (w.bundle IS NOT NULL) AS hasBundle,
+           COALESCE(mm.efferent_coupling, 0) AS efferent
+    FROM ws_mods w
+    LEFT JOIN module_metrics mm ON mm.module_id = w.id
+    WHERE COALESCE(mm.afferent_coupling, 0) = 0
+      AND NOT EXISTS (
+        SELECT 1 FROM function_calls fc
+        JOIN modules cm ON cm.id = fc.caller_module_id
+        WHERE fc.callee_module = w.name AND fc.is_cross_module
+          AND cm.package_version_id IN (${wsScope}))
+      AND w.name <> COALESCE(w.bundle, '')
+    ORDER BY COALESCE(w.loc, 0) DESC
+    LIMIT 30`);
+
+  // ---- Layer matrix: import edges between configured architecture layers ----
+  let layersOut = null;
+  try {
+    const repoPathRow = await q(db, "SELECT COALESCE(repo_path, '.') AS rp FROM projects WHERE id = " + projectId);
+    const rp = repoPathRow[0].rp === '.' ? process.cwd().replace(/\/server$/, '') : repoPathRow[0].rp;
+    const cfg = JSON.parse(readFileSync(resolve(rp, 'minard-domain.json'), 'utf8'));
+    const layers = (cfg.orientation && cfg.orientation.layers) || [];
+    if (layers.length) {
+      const mods = await q(db, `
+        SELECT m.id, m.name FROM modules m
+        WHERE m.package_version_id IN (${coreScope})`);
+      const layerOf = (name) => {
+        for (let i = 0; i < layers.length; i++) {
+          for (const p of layers[i].prefixes || []) {
+            if (name === p || name.startsWith(p + '.')) return i;
+          }
+        }
+        return -1;
+      };
+      const byId = new Map(mods.map((m) => [Number(m.id), layerOf(m.name)]));
+      const byName = new Map(mods.map((m) => [m.name, layerOf(m.name)]));
+      const edges = await q(db, `
+        SELECT DISTINCT mi.module_id AS src, mi.imported_module AS dst
+        FROM module_imports mi
+        JOIN modules m ON m.id = mi.module_id
+        WHERE m.package_version_id IN (${coreScope})`);
+      const n = layers.length;
+      const matrix = Array.from({ length: n }, () => Array(n).fill(0));
+      for (const e of edges) {
+        const a = byId.get(Number(e.src));
+        const b = byName.get(e.dst);
+        if (a != null && b != null && a >= 0 && b >= 0 && a !== b) matrix[a][b]++;
+      }
+      const violations = [];
+      for (let i = 0; i < n; i++) for (let j = 0; j < i; j++) {
+        // layers are ordered top (CLI) -> bottom (Runtime/Kernel); an edge
+        // from a LOWER layer up to a HIGHER one is an upward dependency.
+        if (matrix[i][j] > 0 && i > j) violations.push({ from: layers[i].name, to: layers[j].name, edges: matrix[i][j] });
+      }
+      layersOut = { names: layers.map((l) => l.name), matrix, violations };
+    }
+  } catch (_e) { /* no config or unreadable — omit layers */ }
+
+  // Entry surface: the configured TOP layer (CLI edge etc.) plus Main modules
+  // and bundle carriers — roots by design, not dead code.
+  let topLayerPrefixes = [];
+  try {
+    const repoPathRow2 = await q(db, "SELECT COALESCE(repo_path, '.') AS rp FROM projects WHERE id = " + projectId);
+    const rp2 = repoPathRow2[0].rp === '.' ? process.cwd().replace(/\/server$/, '') : repoPathRow2[0].rp;
+    const cfg2 = JSON.parse(readFileSync(resolve(rp2, 'minard-domain.json'), 'utf8'));
+    const ls = (cfg2.orientation && cfg2.orientation.layers) || [];
+    if (ls.length) topLayerPrefixes = ls[0].prefixes || [];
+  } catch (_e) { /* no config */ }
+  const inTopLayer = (name) =>
+    topLayerPrefixes.some((p) => name === p || String(name).startsWith(p + '.'));
+  const isEntry = (r) => Boolean(r.hasBundle) || Number(r.efferent) >= 8
+    || r.moduleName === 'Main' || String(r.moduleName).endsWith('.Main')
+    || inTopLayer(r.moduleName);
+
+  return JSON.stringify({
+    ok: true,
+    layers: layersOut,
+    core: core.map((r) => ({
+      moduleName: r.moduleName, packageName: r.packageName,
+      doc: firstSentences(r.doc), loc: r.loc == null ? null : Number(r.loc),
+      afferent: Number(r.afferent), callerMods: Number(r.callerMods),
+      commits: Number(r.commits), score: Number(r.score)
+    })),
+    keyValues: keyValues.map((r) => ({
+      moduleName: r.moduleName, name: r.name,
+      callerMods: Number(r.callerMods), sites: Number(r.sites),
+      sig: r.sig, doc: firstSentences(r.doc)
+    })),
+    keyTypes,
+    entrySurface: periphery.filter((r) => isEntry(r)).slice(0, 10).map((r) => ({
+      moduleName: r.moduleName, packageName: r.packageName,
+      doc: firstSentences(r.doc), loc: r.loc == null ? null : Number(r.loc)
+    })),
+    periphery: periphery.filter((r) => !isEntry(r)).slice(0, 12).map((r) => ({
+      moduleName: r.moduleName, packageName: r.packageName,
+      doc: firstSentences(r.doc), loc: r.loc == null ? null : Number(r.loc)
+    }))
+  });
 }

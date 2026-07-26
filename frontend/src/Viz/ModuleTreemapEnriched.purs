@@ -114,6 +114,7 @@ type DeclarationCircle =
   , fullName :: String  -- Module.name for unique identification
   , kind :: String  -- "value", "data", "newtype", "type_class", "type_synonym", "foreign"
   , typeSignature :: Maybe String
+  , comments :: Maybe String
   , childCount :: Int  -- Number of constructors/members
   , x :: Number     -- Position relative to cell center
   , y :: Number
@@ -548,6 +549,7 @@ packDeclarations decls moduleName cellWidth cellHeight callsTo calledByMap =
           , fullName
           , kind: d.kind
           , typeSignature: d.typeSignature
+          , comments: d.comments
           , childCount
           , x: 0.0
           , y: 0.0
@@ -1298,8 +1300,12 @@ buildDeclarationTooltip decl =
       in if calls > 0 || calledBy > 0
          then "\n→ " <> show calls <> " calls, ← " <> show calledBy <> " callers"
          else ""
+
+    docStr = case decl.comments of
+      Just doc | doc /= "" -> "\n\n" <> doc
+      _ -> ""
   in
-    header <> typeSig <> childInfo <> depInfo
+    header <> typeSig <> childInfo <> depInfo <> docStr
 
 -- | Get the name for children based on parent kind
 childKindName :: String -> String
