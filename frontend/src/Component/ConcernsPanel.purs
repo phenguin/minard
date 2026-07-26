@@ -33,6 +33,7 @@ import Halogen.HTML.Events as HE
 import Halogen.HTML.Properties as HP
 
 import CE2.Data.Loader as Loader
+import Data.String (Pattern(..), split) as SplitString
 import CE2.Data.SubDeclarationAnalysis as SDA
 import CE2.Util.SVG (svgElem, sa)
 
@@ -42,6 +43,7 @@ import CE2.Util.SVG (svgElem, sa)
 
 type Input =
   { moduleName :: String
+  , calls :: Array Loader.V2FunctionCall
   }
 
 data Output
@@ -130,15 +132,114 @@ initialState input =
 -- =============================================================================
 
 render :: forall m. State -> H.ComponentHTML Action () m
-render state = case state.loadState of
-  Loading ->
-    HH.div [ HP.style "padding: 24px; color: #999; font-size: 12px; text-align: center;" ]
-      [ HH.text "Analyzing module source..." ]
-  NoData msg ->
-    HH.div [ HP.style "padding: 24px; color: #999; font-size: 12px; text-align: center;" ]
-      [ HH.text msg ]
-  Loaded layout ->
-    renderConcernGraph state layout
+render state =
+  HH.div_
+    [ renderCallPatternConcerns state.lastInput
+    , case state.loadState of
+        Loading ->
+          HH.div [ HP.style "padding: 24px; color: #999; font-size: 12px; text-align: center;" ]
+            [ HH.text "Analyzing module source..." ]
+        NoData msg ->
+          HH.div [ HP.style "padding: 12px 24px; color: #999; font-size: 11px; text-align: center;" ]
+            [ HH.text msg ]
+        Loaded layout ->
+          renderConcernGraph state layout
+    ]
+
+-- =============================================================================
+-- Call-pattern concerns: cluster this module's declarations by the callees
+-- they share (>= 2 common callees links two declarations into one concern).
+-- Purely from the loaded call graph — language-agnostic, unlike the source
+-- regex analysis below it.
+-- =============================================================================
+
+renderCallPatternConcerns :: forall m. Input -> H.ComponentHTML Action () m
+renderCallPatternConcerns input =
+  let groups = Array.filter (\g -> not (Array.null g.shared)) (callPatternGroups input.calls)
+  in if Array.null groups then HH.text ""
+  else HH.div [ HP.style "padding: 10px 14px; border-bottom: 1px solid #e8e4d8;" ]
+    [ HH.div [ HP.style "font-size: 11px; font-weight: 700; color: #6b6456; letter-spacing: 0.5px; font-family: 'Fira Code', monospace;" ]
+        [ HH.text $ "CALL-PATTERN CONCERNS (" <> show (Array.length groups) <> ")" ]
+    , HH.div [ HP.style "font-size: 10.5px; color: #999; margin-bottom: 8px;" ]
+        [ HH.text "declarations that call the same things — likely one responsibility spread across functions" ]
+    , HH.div_ (Array.mapWithIndex renderGroup groups)
+    ]
+  where
+  renderGroup i g =
+    HH.div [ HP.style "margin-bottom: 8px; padding: 7px 10px; background: #FAF8F2; border: 1px solid #E0DDD4; border-radius: 6px;" ]
+      [ HH.div [ HP.style "display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px;" ]
+          ( g.members <#> \name ->
+              HH.span
+                [ HP.style "font-family: 'Fira Code', monospace; font-size: 11px; padding: 1px 7px; border-radius: 9px; background: #fff; border: 1px solid #D9B44A; cursor: pointer;"
+                , HE.onClick \_ -> NodeClicked name
+                , HP.title "focus this declaration"
+                ]
+                [ HH.text name ]
+          )
+      , HH.div [ HP.style "font-size: 10px; color: #888; font-family: 'Fira Code', monospace;" ]
+          [ HH.text $ "shared: " <> Array.intercalate ", " (Array.take 5 g.shared)
+              <> (if Array.length g.shared > 5 then " +" <> show (Array.length g.shared - 5) else "") ]
+      ]
+
+type CallPatternGroup = { members :: Array String, shared :: Array String }
+
+callPatternGroups :: Array Loader.V2FunctionCall -> Array CallPatternGroup
+callPatternGroups calls =
+  let
+    -- callee sets per caller
+    calleeSets :: Map.Map String (Set String)
+    calleeSets = foldl
+      (\acc c -> Map.insertWith Set.union c.callerName
+          (Set.singleton (c.calleeModule <> "." <> c.calleeName)) acc)
+      Map.empty calls
+
+    callers = Array.fromFoldable (Map.keys calleeSets)
+
+    sharedOf a b = fromMaybe Set.empty do
+      sa' <- Map.lookup a calleeSets
+      sb <- Map.lookup b calleeSets
+      pure (Set.intersection sa' sb)
+
+    -- adjacency: callers sharing >= 3 callees (2 links everything in a
+    -- dense module into one blob)
+    linked a b = Set.size (sharedOf a b) >= 3
+
+    -- connected components by repeated expansion
+    component :: Set String -> Set String
+    component seed =
+      let expand cur =
+            let next = foldl (\acc c ->
+                    if Set.member c acc then acc
+                    else if Array.any (\m -> linked m c) (Array.fromFoldable acc)
+                      then Set.insert c acc else acc
+                  ) cur callers
+            in if Set.size next == Set.size cur then cur else expand next
+      in expand seed
+
+    go remaining acc = case Array.head remaining of
+      Nothing -> acc
+      Just seed ->
+        let comp = component (Set.singleton seed)
+            rest = Array.filter (\c -> not (Set.member c comp)) remaining
+        in go rest (if Set.size comp >= 2 && Set.size comp <= 25 then acc <> [ comp ] else acc)
+
+    comps = go callers []
+
+    toGroup comp =
+      let members = Array.sort (Array.fromFoldable comp)
+          -- callees shared by at least half the members
+          allCallees = foldl (\acc m -> Set.union acc (fromMaybe Set.empty (Map.lookup m calleeSets))) Set.empty comp
+          half = max 2 (Set.size comp / 2)
+          shared = Array.fromFoldable allCallees # Array.filter \ce ->
+            Array.length (Array.filter (\m -> Set.member ce (fromMaybe Set.empty (Map.lookup m calleeSets))) members) >= half
+      in { members, shared: map shortName (Array.take 8 (Array.sort shared)) }
+
+    shortName full = fromMaybe full (Array.last (map (\x -> x) (splitDots full)))
+    splitDots = splitOnDot
+  in map toGroup comps
+
+splitOnDot :: String -> Array String
+splitOnDot = SplitString.split (SplitString.Pattern ".")
 
 renderConcernGraph :: forall m. State -> ConcernLayout -> H.ComponentHTML Action () m
 renderConcernGraph state layout =

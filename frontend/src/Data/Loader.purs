@@ -2189,6 +2189,7 @@ type DomainTourStep = { title :: String, prose :: String, target :: Maybe Domain
 
 type OrientationCore =
   { moduleName :: String, packageName :: String, doc :: Maybe String
+  , note :: Maybe String, noteSource :: Maybe String
   , loc :: Maybe Int, afferent :: Int, callerMods :: Int, commits :: Int, score :: Int }
 
 type OrientationValue =

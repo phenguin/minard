@@ -1308,6 +1308,17 @@ handleAction = case _ of
       case mPkg of
         Just pkg -> handleAction (NavigateTo (ModuleStructure pkg modName))
         Nothing -> log $ "[SceneCoordinator] Domain lens: unknown module " <> modName
+    DomainLensViz.NavigateToAnatomy modName -> do
+      st <- H.get
+      let mPkg = st.v2Data >>= \v2 ->
+            Array.find (\m -> m.name == modName) v2.modules <#> _.package.name
+      case mPkg of
+        Just pkg -> handleAction (NavigateTo (ModuleAnatomy pkg modName))
+        Nothing -> log $ "[SceneCoordinator] Domain lens: unknown module " <> modName
+    DomainLensViz.GoReports -> handleAction (NavigateTo AnnotationReport)
+    DomainLensViz.GoTypeClasses -> handleAction (NavigateTo TypeClassGrid)
+    DomainLensViz.GoNamespaceTree -> handleAction (NavigateTo NamespaceTree)
+    DomainLensViz.GoProjectAnatomy -> handleAction (NavigateTo ProjectAnatomy)
 
   HandleNamespaceTreeOutput output -> case output of
     NamespaceTreeViz.NavigateToPackage pkgName -> do

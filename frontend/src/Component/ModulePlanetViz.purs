@@ -404,7 +404,11 @@ renderConcernsPanel state =
   HH.div
     [ HP.style "border-bottom: 2px solid #e8e4d8;" ]
     [ HH.slot _concerns unit ConcernsPanel.component
-        { moduleName: state.lastInput.moduleName }
+        { moduleName: state.lastInput.moduleName
+        , calls: fromMaybe []
+            ( Map.lookup state.lastInput.moduleName state.lastInput.moduleNameToId
+                >>= \mid -> Map.lookup mid state.lastInput.functionCalls )
+        }
         HandleConcernsOutput
     ]
 

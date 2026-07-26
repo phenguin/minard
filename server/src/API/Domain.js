@@ -449,6 +449,12 @@ async function getDomainOrientation(db) {
       GROUP BY 1
     )
     SELECT w.name AS moduleName, w.pkg AS packageName, w.comments AS doc, w.loc AS loc,
+           (SELECT a.value FROM annotations a WHERE a.target_type = 'module'
+             AND a.target_id = w.name AND a.status IN ('proposed', 'confirmed')
+             ORDER BY a.id DESC LIMIT 1) AS note,
+           (SELECT a.source FROM annotations a WHERE a.target_type = 'module'
+             AND a.target_id = w.name AND a.status IN ('proposed', 'confirmed')
+             ORDER BY a.id DESC LIMIT 1) AS noteSource,
            COALESCE(mm.afferent_coupling, 0) AS afferent,
            COALESCE(c.caller_mods, 0) AS callerMods,
            COALESCE(mm.commit_count, 0) AS commits,
@@ -610,6 +616,7 @@ async function getDomainOrientation(db) {
     core: core.map((r) => ({
       moduleName: r.moduleName, packageName: r.packageName,
       doc: firstSentences(r.doc), loc: r.loc == null ? null : Number(r.loc),
+      note: firstSentences(r.note, 2), noteSource: r.noteSource || null,
       afferent: Number(r.afferent), callerMods: Number(r.callerMods),
       commits: Number(r.commits), score: Number(r.score)
     })),

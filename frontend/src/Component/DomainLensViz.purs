@@ -38,7 +38,13 @@ type Input = Unit
 
 data Query (a :: Type)
 
-data Output = NavigateToModule String -- module name (package resolved by parent)
+data Output
+  = NavigateToModule String   -- module name -> Module Planet (package resolved by parent)
+  | NavigateToAnatomy String  -- module name -> Module Anatomy (biconnected decomposition)
+  | GoReports                 -- annotation report scene
+  | GoTypeClasses
+  | GoNamespaceTree
+  | GoProjectAnatomy
 
 type Slot = H.Slot Query Output Unit
 
@@ -65,6 +71,7 @@ data Action
   | TypeTrailTo Int
   | CloseExplorer
   | TourGo Int
+  | Emit Output
 
 component :: forall m. MonadAff m => H.Component Query Input Output m
 component =
@@ -90,6 +97,7 @@ handleAction = case _ of
     orient <- H.liftAff Loader.fetchDomainOrientation
     H.modify_ _ { orientation = hush orient }
   ClickModule m -> H.raise (NavigateToModule m)
+  Emit out -> H.raise out
   OpenNode node -> do
     st <- H.get
     -- Re-opening a node already on the trail truncates back to it.
@@ -152,8 +160,26 @@ render state =
           [ HH.h1 [ HP.style $ mono <> "font-size: 22px; margin: 0 0 4px 0;" ] [ HH.text "Domain Lens" ]
           , HH.div [ HP.style "font-size: 12px; color: #888; margin-bottom: 6px;" ]
               [ HH.text $ "Concepts from " <> fromMaybe "minard-domain.json" s.configPath <> " — edit that file to extend this page." ]
-          , HH.div [ HP.style "font-size: 11px; color: #b8860b; margin-bottom: 18px;" ]
+          , HH.div [ HP.style "font-size: 11px; color: #b8860b; margin-bottom: 8px;" ]
               [ HH.text "Click any declaration pill to open it in the explorer: signature, fields, callers, callees — and click any Type inside a signature to drill into what it is made of." ]
+          , HH.div [ HP.style "display: flex; gap: 14px; font-size: 11px; margin-bottom: 16px; align-items: baseline;" ]
+              ( [ HH.span [ HP.style "color: #999;" ] [ HH.text "Deeper analyses:" ] ]
+                <> ( [ { label: "Project anatomy", act: GoProjectAnatomy, tip: "dependency universe beeswarm" }
+                     , { label: "Type classes", act: GoTypeClasses, tip: "class/method/instance grid" }
+                     , { label: "Namespace tree", act: GoNamespaceTree, tip: "module hierarchy" }
+                     , { label: "Annotation report", act: GoReports, tip: "AI + human notes, threaded review" }
+                     ] <#> \lnk ->
+                       HH.span
+                         [ HP.classes [ HH.ClassName "dl-crumb" ]
+                         , HP.style "color: #4A6FA5; cursor: pointer;"
+                         , HE.onClick \_ -> Emit lnk.act
+                         , HP.title lnk.tip
+                         ]
+                         [ HH.text (lnk.label <> " ↗") ]
+                   )
+                <> [ HH.span [ HP.style "color: #999;" ]
+                       [ HH.text "· per-module: anatomy + concerns + annotations live on each Module Planet (open any module, then the panel bar)" ] ]
+              )
           , renderTour state (fromMaybe [] s.tour)
           , renderOrientation state
           , renderProfiles state s.concepts
@@ -319,6 +345,13 @@ renderDetail state d = case d.declaration of
               , HP.title "open the module planet"
               ]
               [ HH.text $ decl.moduleName <> " ↗" ]
+          , HH.span
+              [ HP.classes [ HH.ClassName "dl-crumb" ]
+              , HP.style $ mono <> "font-size: 11px; color: #4A6FA5; cursor: pointer;"
+              , HE.onClick \_ -> Emit (NavigateToAnatomy decl.moduleName)
+              , HP.title "biconnected call-graph decomposition of this module"
+              ]
+              [ HH.text "anatomy ↗" ]
           , if Array.null decl.chips then HH.text ""
             else HH.div [ HP.style "display: flex; gap: 3px;" ] (map chip decl.chips)
           ]
@@ -683,6 +716,14 @@ renderOrientation state = case state.orientation of
           , HH.span [ HP.style "color: #b8860b; font-weight: 400; font-size: 10px;" ]
               [ HH.text $ show c.callerMods <> " caller mods" ]
           ]
+      , case c.note of
+          Just note ->
+            HH.div [ HP.style "font-size: 11px; color: #1d5c33; background: #2D7D460F; border-left: 2px solid #2D7D46; padding: 2px 6px; margin: 1px 0 3px 0; line-height: 1.35;" ]
+              [ HH.span [ HP.style "font-size: 8.5px; color: #2D7D46; font-weight: 700; margin-right: 4px;" ]
+                  [ HH.text (String.toUpper (fromMaybe "note" c.noteSource)) ]
+              , HH.text note
+              ]
+          Nothing -> HH.text ""
       , docLine c.doc
       ]
   valueRow v =
