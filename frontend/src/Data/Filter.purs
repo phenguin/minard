@@ -24,7 +24,7 @@ import Data.Set as Set
 import Data.Tuple (Tuple(..))
 
 import CE2.Data.Loader (PackageSetPackage, V2ModuleListItem)
-import CE2.Types (SimNode, Package, BeeswarmScope(..), projectPackages)
+import CE2.Types (SimNode, Package, BeeswarmScope(..), directProjectPackages)
 
 -- =============================================================================
 -- Module Scope Type
@@ -59,7 +59,7 @@ filterPackagesByScope scope packages = case scope of
   ProjectWithTransitive ->
     Array.filter (\p -> Set.member p.name transitiveSet) packages
   where
-  projectSet = Set.fromFoldable projectPackages
+  projectSet = directProjectPackages packages
 
   projectWithDepsSet = Set.union projectSet directDeps
     where

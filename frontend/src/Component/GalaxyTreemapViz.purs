@@ -37,7 +37,7 @@ import Halogen.Subscription as HS
 
 import CE2.Containers as C
 import CE2.Data.Loader as Loader
-import CE2.Types (ViewTheme, ColorMode(..), CellContents(..), PackageReachability, projectPackages)
+import CE2.Types (ViewTheme, ColorMode(..), CellContents(..), PackageReachability, directProjectPackages)
 import CE2.Viz.PackageSetTreemap as Treemap
 
 -- =============================================================================
@@ -253,7 +253,7 @@ buildTreemapConfig input =
   { containerSelector: C.galaxyTreemapContainer
   , width: 1650.0
   , height: 900.0
-  , projectPackages: Set.fromFoldable projectPackages
+  , projectPackages: directProjectPackages input.packages
   , transitivePackages: computeTransitivePackages input.packages
   , theme: input.theme
   , cellContents: CellModuleCircles
@@ -274,7 +274,7 @@ buildTreemapConfigWithHandlers input onRectClick onCircleClick onModuleClick =
   { containerSelector: C.galaxyTreemapContainer
   , width: 1650.0
   , height: 900.0
-  , projectPackages: Set.fromFoldable projectPackages
+  , projectPackages: directProjectPackages input.packages
   , transitivePackages: computeTransitivePackages input.packages
   , theme: input.theme
   , cellContents: CellModuleCircles
@@ -316,7 +316,7 @@ computeTransitivePackages packages =
     depMap = Map.fromFoldable $ packages <#> \p -> Tuple p.name p.depends
 
     projectPkgNames :: Set String
-    projectPkgNames = Set.fromFoldable projectPackages
+    projectPkgNames = directProjectPackages packages
 
     go :: Set String -> Set String -> Set String
     go frontier visited

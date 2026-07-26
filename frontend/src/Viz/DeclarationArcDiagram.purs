@@ -22,7 +22,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Number (abs, sqrt) as Num
 import Data.Set as Set
-import Data.String.Common (split) as Str
+import Data.String.Common (split, trim) as Str
 import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..))
 import Data.Tuple (Tuple(..))
@@ -210,10 +210,18 @@ isEffectful Nothing = false
 isEffectful (Just sig) =
   let segments = Str.split (Pattern " -> ") sig
       ret = fromMaybe "" (Array.last segments)
-      prefixes = ["Effect ", "Effect\n", "Aff ", "Aff\n", "ST ", "HalogenM ", "H.HalogenM ", "MonadEffect ", "MonadAff "]
-      exact = ["Effect", "Aff"]
+      -- PureScript effect monads + Haskell equivalents (IO/STM/RIO) and
+      -- effectful runtime arrows (Program/Routine, forge-style).
+      prefixes = ["Effect ", "Effect\n", "Aff ", "Aff\n", "ST ", "HalogenM ", "H.HalogenM ", "MonadEffect ", "MonadAff ", "IO ", "IO\n", "STM ", "RIO ", "Program ", "ProgramT ", "Routine "]
+      exact = ["Effect", "Aff", "IO", "STM"]
+      -- A return type headed by the conventional monad variable (`m a`,
+      -- from `Monad m => ... -> m a`) is monadic: count it as effectful.
+      monadicVar = case Str.split (Pattern " ") (Str.trim ret) of
+        [ h, _ ] -> h == "m" || h == "n"
+        _ -> false
   in Array.any (\p -> SCU.take (SCU.length p) ret == p) prefixes
      || Array.any (\e -> ret == e) exact
+     || monadicVar
 
 -- | Map a heat value (0.0–1.0) to a color on a cool→hot ramp.
 -- | 0.0 = slate (#94a3b8), 0.5 = amber (#d97706), 1.0 = red (#dc2626).

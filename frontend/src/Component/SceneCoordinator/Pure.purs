@@ -34,7 +34,7 @@ import Data.Tuple (Tuple(..))
 
 import CE2.Data.Loader as Loader
 import CE2.Scene (Scene(..))
-import CE2.Types (ViewTheme(..), BeeswarmScope(..), PackageGitStatus, PackageReachability, PackageClusters, projectPackages)
+import CE2.Types (ViewTheme(..), BeeswarmScope(..), PackageGitStatus, PackageReachability, PackageClusters, directProjectPackages)
 import CE2.Viz.SourceCode as SourceCode
 import Data.Graph.Algorithms (reachableFrom, connectedComponents, labelPropagation) as GraphAlgo
 
@@ -389,7 +389,7 @@ solarSwarmScopedPackages
   -> Array Loader.V2Package
 solarSwarmScopedPackages state allPackages =
   let
-    projectPkgNames = Set.fromFoldable projectPackages
+    projectPkgNames = directProjectPackages allPackages
     projectPkgs = Array.filter (\p -> Set.member p.name projectPkgNames) allPackages
   in case state.focalPackage of
     Nothing -> projectPkgs
