@@ -345,7 +345,8 @@ getModuleDeclarations db moduleId = do
       d.source_span,
       d.source_code,
       d.superclasses,
-      d.type_arguments
+      d.type_arguments,
+      d.is_exported
     FROM declarations d
     WHERE d.module_id = ?
     ORDER BY
