@@ -156,6 +156,7 @@ CREATE TABLE IF NOT EXISTS declarations (
     comments        TEXT,
     source_span     JSON,
     source_code     TEXT,
+    is_exported     BOOLEAN NOT NULL DEFAULT TRUE,
     UNIQUE(module_id, name)
 );
 
@@ -451,6 +452,16 @@ fn run_migrations(conn: &Connection) -> Result<()> {
         .is_ok();
     if !has_content_hash {
         conn.execute_batch("ALTER TABLE module_metrics ADD COLUMN content_hash VARCHAR")?;
+    }
+    // Add is_exported to declarations if it doesn't exist. Pre-existing rows
+    // came from export-only indexing, so TRUE is the correct backfill.
+    let has_is_exported = conn
+        .prepare("SELECT is_exported FROM declarations LIMIT 0")
+        .is_ok();
+    if !has_is_exported {
+        conn.execute_batch(
+            "ALTER TABLE declarations ADD COLUMN is_exported BOOLEAN NOT NULL DEFAULT TRUE",
+        )?;
     }
     Ok(())
 }

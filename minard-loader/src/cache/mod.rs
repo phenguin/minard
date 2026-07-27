@@ -383,6 +383,7 @@ fn extract_declarations(content: &str, module_id: i64, id_gen: &IdGenerator) -> 
                     comments: None,
                     source_span: None,
                     source_code: None,
+                    is_exported: true,
                 });
             }
         }
@@ -412,6 +413,7 @@ fn extract_declarations(content: &str, module_id: i64, id_gen: &IdGenerator) -> 
                     comments: None,
                     source_span: None,
                     source_code: None,
+                    is_exported: true,
                 });
             }
         }
@@ -441,6 +443,7 @@ fn extract_declarations(content: &str, module_id: i64, id_gen: &IdGenerator) -> 
                     comments: None,
                     source_span: None,
                     source_code: None,
+                    is_exported: true,
                 });
             }
         }
@@ -470,6 +473,7 @@ fn extract_declarations(content: &str, module_id: i64, id_gen: &IdGenerator) -> 
                     comments: None,
                     source_span: None,
                     source_code: None,
+                    is_exported: true,
                 });
             }
         }
@@ -501,6 +505,7 @@ fn extract_declarations(content: &str, module_id: i64, id_gen: &IdGenerator) -> 
                     comments: None,
                     source_span: None,
                     source_code: None,
+                    is_exported: true,
                 });
             }
         }
@@ -528,6 +533,7 @@ fn extract_declarations(content: &str, module_id: i64, id_gen: &IdGenerator) -> 
                         comments: None,
                         source_span: None,
                         source_code: None,
+                        is_exported: true,
                     });
                 }
             }

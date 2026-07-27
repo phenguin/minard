@@ -511,6 +511,7 @@ impl HsLoadPipeline {
                                 comments,
                                 source_span,
                                 source_code,
+                                is_exported: true,
                             });
                             top_decl_ids.insert(bare, decl_id);
                         }
@@ -571,6 +572,69 @@ impl HsLoadPipeline {
                             ));
                         }
                     }
+                }
+            }
+
+            // --- non-exported top-level declarations ---
+            // hiedb's `decls` holds every top-level declaration, not only the
+            // exported ones. Phase 8 already attributes calls to all of them,
+            // so indexing exports alone left function_calls naming callers
+            // that had no declarations row, and made declCount (and the
+            // internalDensity derived from it) measure export surface rather
+            // than module size. Constructors and record fields are skipped:
+            // they belong to their type, and are attached as children above.
+            if let Some(decls) = decls_by_file.get(&hm.hie_file) {
+                for d in decls {
+                    if !(occ::is_value(&d.occ) || occ::is_type(&d.occ))
+                        || occ::is_generated_value(&d.occ)
+                    {
+                        continue;
+                    }
+                    let bare = occ::bare(&d.occ).to_string();
+                    if !seen_decl_names.insert(bare.clone()) {
+                        continue;
+                    }
+                    let ns = occ::namespace(&d.occ);
+                    let kind = match lines.as_deref() {
+                        Some(l) => sniff_kind(l, d.sl, ns),
+                        None if ns == "t" => "data",
+                        None => "value",
+                    };
+
+                    let decl_id = self.id_gen.next_declaration_id();
+                    let (signature, comments, source_code, source_span) = self
+                        .render_declaration(
+                            &hoogle,
+                            &hm.module,
+                            &bare,
+                            Some(d),
+                            lines.as_deref(),
+                            rel_src.as_deref(),
+                        );
+
+                    all_declarations.push(Declaration {
+                        id: decl_id,
+                        module_id,
+                        name: bare.clone(),
+                        kind: kind.to_string(),
+                        type_signature: signature,
+                        type_ast: None,
+                        data_decl_type: match kind {
+                            "data" => Some("data".to_string()),
+                            "newtype" => Some("newtype".to_string()),
+                            _ => None,
+                        },
+                        type_arguments: None,
+                        roles: None,
+                        superclasses: None,
+                        fundeps: None,
+                        synonym_type: None,
+                        comments,
+                        source_span,
+                        source_code,
+                        is_exported: false,
+                    });
+                    top_decl_ids.insert(bare, decl_id);
                 }
             }
 

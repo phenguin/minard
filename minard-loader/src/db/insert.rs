@@ -335,8 +335,8 @@ pub fn insert_declarations(conn: &Connection, decls: &[Declaration]) -> Result<(
         "INSERT OR IGNORE INTO declarations
          (id, module_id, name, kind, type_signature, type_ast,
           data_decl_type, type_arguments, roles, superclasses, fundeps,
-          synonym_type, comments, source_span, source_code)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          synonym_type, comments, source_span, source_code, is_exported)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )?;
 
     for decl in decls {
@@ -364,6 +364,7 @@ pub fn insert_declarations(conn: &Connection, decls: &[Declaration]) -> Result<(
             decl.comments,
             source_span_json,
             decl.source_code,
+            decl.is_exported,
         ])?;
     }
 
@@ -711,6 +712,7 @@ pub fn append_declarations(conn: &Connection, decls: &[Declaration]) -> Result<(
             decl.comments,
             source_span_json,
             decl.source_code,
+            decl.is_exported,
         ])?;
     }
     appender.flush()?;

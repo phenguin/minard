@@ -904,6 +904,8 @@ impl LoadPipeline {
                     })
                 }),
                 source_code,
+                // PureScript docs.json only ever describes the export surface.
+                is_exported: true,
             });
 
             // Process child declarations
