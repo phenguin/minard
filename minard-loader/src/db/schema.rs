@@ -459,9 +459,10 @@ fn run_migrations(conn: &Connection) -> Result<()> {
         .prepare("SELECT is_exported FROM declarations LIMIT 0")
         .is_ok();
     if !has_is_exported {
-        conn.execute_batch(
-            "ALTER TABLE declarations ADD COLUMN is_exported BOOLEAN NOT NULL DEFAULT TRUE",
-        )?;
+        // DuckDB rejects constraints in ADD COLUMN ("Adding columns with
+        // constraints not yet supported"), so the NOT NULL from the CREATE
+        // TABLE is omitted here; DEFAULT TRUE still backfills every row.
+        conn.execute_batch("ALTER TABLE declarations ADD COLUMN is_exported BOOLEAN DEFAULT TRUE")?;
     }
     Ok(())
 }

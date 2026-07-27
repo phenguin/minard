@@ -54,17 +54,18 @@ fn main() -> anyhow::Result<()> {
             verbose,
             quiet,
         } => {
-            // Initialize database if it doesn't exist
-            if !database.exists() {
-                if !quiet {
-                    println!("Database not found, initializing...");
-                }
-                let conn = Connection::open(&database)?;
-                init_schema(&conn)?;
+            if !quiet && !database.exists() {
+                println!("Database not found, initializing...");
             }
 
             let conn = Connection::open(&database)
                 .with_context(|| format!("Failed to open database: {}", database.display()))?;
+
+            // Idempotent (CREATE TABLE IF NOT EXISTS + forward migrations), and
+            // run on EVERY load: gating it on database.exists() meant an
+            // existing database never received schema additions, so a loader
+            // carrying a new column appended more values than the table had.
+            init_schema(&conn)?;
 
             // Haskell workspace? (cabal.project / *.cabal, no spago.lock)
             let is_haskell = !scan
