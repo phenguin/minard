@@ -24,10 +24,12 @@ pub fn get_or_create_project(
 
     match existing {
         Ok(id) => {
-            // Update backend if project already exists
+            // A project name identifies its durable annotations; its checkout
+            // path may legitimately change when the same project is loaded
+            // from a different worktree.
             conn.execute(
-                "UPDATE projects SET primary_backend = ? WHERE id = ?",
-                params![primary_backend.as_str(), id],
+                "UPDATE projects SET repo_path = ?, primary_backend = ? WHERE id = ?",
+                params![repo_path, primary_backend.as_str(), id],
             )?;
             Ok(id)
         }
