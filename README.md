@@ -112,6 +112,14 @@ Columnar analytics database. Schema supports multiple projects and snapshots. Ta
 
 Prerequisites: PureScript toolchain (spago, purs), Node.js, Rust toolchain (for the loader).
 
+With Nix and direnv, the checked-in flake provides Node.js and Rust while
+`package-lock.json` pins PureScript and Spago:
+
+```bash
+direnv allow
+npm ci
+```
+
 ```bash
 make bootstrap    # check prereqs, build everything, self-scan
 make start        # start server (port 3000) + frontend (port 3001)
