@@ -307,6 +307,7 @@ pub fn load_registry_modules_from_output(
                         })
                     }),
                     source_code: None,
+                    is_exported: true,
                 });
 
                 // Process child declarations
@@ -639,6 +640,7 @@ pub fn load_extra_modules_from_output(
                         })
                     }),
                     source_code: None,
+                    is_exported: true,
                 });
 
                 for child in &decl.children {

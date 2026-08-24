@@ -81,8 +81,25 @@ assert_not_empty "$MODULES" "GET /api/v2/stats returns module count"
 PKG_COUNT=$(curl -sf "$BASE/api/v2/packages" | json_field "['count']")
 assert_not_empty "$PKG_COUNT" "GET /api/v2/packages returns count"
 
+read -r LATEST_PKG_COUNT PROJECT_ID < <(curl -sf "$BASE/api/v2/snapshots" | python3 -c '
+import json, sys
+snapshots = json.load(sys.stdin).get("snapshots", [])
+print(snapshots[0]["packageCount"], snapshots[0]["projectId"]) if snapshots else print("", "")
+')
+assert_eq "$PKG_COUNT" "$LATEST_PKG_COUNT" \
+  "Unscoped package listing uses the newest loaded snapshot"
+assert_not_empty "$PROJECT_ID" "Newest loaded snapshot belongs to a project"
+
 MOD_COUNT=$(curl -sf "$BASE/api/v2/modules" | json_field "['count']")
 assert_not_empty "$MOD_COUNT" "GET /api/v2/modules returns count"
+
+MODULES_LIST=$(curl -sf "$BASE/api/v2/modules")
+read -r FIRST_MOD_ID FIRST_MOD_NAME < <(echo "$MODULES_LIST" | python3 -c "
+import sys,json; d=json.load(sys.stdin)
+mods = [m for m in d['modules'] if m.get('declarationCount', 0) > 0]
+print(mods[0]['id'], mods[0]['name']) if mods else print('', '')
+")
+assert_not_empty "$FIRST_MOD_ID" "Loaded snapshot has a module with declarations"
 
 # =============================================================================
 # 2. Annotations CRUD
@@ -93,14 +110,15 @@ printf "\n\033[1m— Annotations CRUD —\033[0m\n"
 # Create a root annotation
 ROOT=$(curl -sf -X POST "$BASE/api/v2/annotations" \
   -H 'Content-Type: application/json' \
-  -d '{
-    "target_type": "module",
-    "target_id": "__test_module__",
-    "kind": "summary",
-    "value": "Test root annotation for integration tests.",
-    "source": "ai",
-    "confidence": 0.85
-  }')
+  -d "{
+    \"project_id\": $PROJECT_ID,
+    \"target_type\": \"module\",
+    \"target_id\": \"$FIRST_MOD_NAME\",
+    \"kind\": \"summary\",
+    \"value\": \"Test root annotation for integration tests.\",
+    \"source\": \"ai\",
+    \"confidence\": 0.85
+  }")
 ROOT_ID=$(echo "$ROOT" | json_field "['id']")
 ROOT_SUPERSEDES=$(echo "$ROOT" | json_field "['supersedes']")
 CREATED_IDS+=("$ROOT_ID")
@@ -123,7 +141,7 @@ GOT_VALUE=$(echo "$GOT" | json_field "['value']")
 assert_contains "$GOT_VALUE" "Test root annotation" "GET returns correct value"
 
 # List with filter
-LIST=$(curl -sf "$BASE/api/v2/annotations?target_type=module&target_id=__test_module__")
+LIST=$(curl -sf "$BASE/api/v2/annotations?target_type=module&target_id=$FIRST_MOD_NAME")
 LIST_COUNT=$(echo "$LIST" | json_field "['count']")
 [[ "$LIST_COUNT" -ge 1 ]] && pass "GET /annotations?target_id filter works (count=$LIST_COUNT)" \
                             || fail "GET /annotations?target_id filter works (count=$LIST_COUNT)"
@@ -152,8 +170,9 @@ printf "\n\033[1m— Supersedes / Thread Chains —\033[0m\n"
 REPLY1=$(curl -sf -X POST "$BASE/api/v2/annotations" \
   -H 'Content-Type: application/json' \
   -d "{
+    \"project_id\": $PROJECT_ID,
     \"target_type\": \"module\",
-    \"target_id\": \"__test_module__\",
+    \"target_id\": \"$FIRST_MOD_NAME\",
     \"kind\": \"summary\",
     \"value\": \"Human reply: I disagree with the test annotation.\",
     \"source\": \"human\",
@@ -170,8 +189,9 @@ assert_eq "$REPLY1_SUPER" "$ROOT_ID" "Reply supersedes points to root ($ROOT_ID)
 REPLY2=$(curl -sf -X POST "$BASE/api/v2/annotations" \
   -H 'Content-Type: application/json' \
   -d "{
+    \"project_id\": $PROJECT_ID,
     \"target_type\": \"module\",
-    \"target_id\": \"__test_module__\",
+    \"target_id\": \"$FIRST_MOD_NAME\",
     \"kind\": \"summary\",
     \"value\": \"AI counter-reply: revised summary incorporating feedback.\",
     \"source\": \"ai\",
@@ -186,7 +206,7 @@ assert_not_empty "$REPLY2_ID" "POST counter-reply creates annotation (id=$REPLY2
 assert_eq "$REPLY2_SUPER" "$REPLY1_ID" "Counter-reply supersedes the reply ($REPLY1_ID)"
 
 # Verify the full chain via list endpoint
-CHAIN=$(curl -sf "$BASE/api/v2/annotations?target_type=module&target_id=__test_module__")
+CHAIN=$(curl -sf "$BASE/api/v2/annotations?target_type=module&target_id=$FIRST_MOD_NAME")
 CHAIN_COUNT=$(echo "$CHAIN" | json_field "['count']")
 [[ "$CHAIN_COUNT" -ge 3 ]] && pass "Thread has 3+ annotations (count=$CHAIN_COUNT)" \
                              || fail "Thread has 3+ annotations (count=$CHAIN_COUNT)"
@@ -258,23 +278,18 @@ assert_eq "$NOT_FOUND" "404" "GET nonexistent annotation returns 404"
 
 printf "\n\033[1m— Module & Declaration Endpoints —\033[0m\n"
 
-# Fetch a known module
-MODULES_LIST=$(curl -sf "$BASE/api/v2/modules")
-FIRST_MOD_ID=$(echo "$MODULES_LIST" | python3 -c "
-import sys,json; d=json.load(sys.stdin)
-mods = [m for m in d['modules'] if m['name'].startswith('CE2.')]
-print(mods[0]['id'] if mods else '')
-")
+# Use the loaded module selected during preflight. The default snapshot may be
+# Minard itself or another project loaded after it.
 if [[ -n "$FIRST_MOD_ID" ]]; then
   DECLS=$(curl -sf "$BASE/api/v2/module-declarations/$FIRST_MOD_ID")
   DECL_COUNT=$(echo "$DECLS" | json_field "['count']")
   assert_not_empty "$DECL_COUNT" "GET /module-declarations/:id returns declarations (count=$DECL_COUNT)"
 else
-  fail "No CE2.* module found to test declarations endpoint"
+  fail "No loaded module with declarations found"
 fi
 
 # Search
-SEARCH=$(curl -sf "$BASE/api/v2/search/SceneCoordinator")
+SEARCH=$(curl -sf "$BASE/api/v2/search/$FIRST_MOD_NAME")
 SEARCH_COUNT=$(echo "$SEARCH" | json_field "['count']")
 [[ "$SEARCH_COUNT" -ge 1 ]] && pass "GET /search/:query returns results (count=$SEARCH_COUNT)" \
                               || fail "GET /search/:query returns results (count=$SEARCH_COUNT)"

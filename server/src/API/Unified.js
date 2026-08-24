@@ -185,6 +185,9 @@ export const buildDeclarationsJson = (declarations, children, superMethods) => {
       dataDeclType: d.data_decl_type || null,
       sourceSpan: d.source_span ? JSON.parse(d.source_span) : null,
       sourceCode: d.source_code || null,
+      // Internal helpers are indexed too, so structural views see the whole
+      // module. Consumers wanting only the public surface filter on this.
+      isExported: d.is_exported !== false,
       superclasses,
       typeArguments,
       children: childrenByDecl[declId] || []

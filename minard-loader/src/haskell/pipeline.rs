@@ -45,7 +45,8 @@ pub struct HsLoadPipeline {
 
 struct WsPackage {
     unit_id: String,
-    display_name: String,
+    package_name: String,
+    component_name: String,
     kind: String, // lib | exe | test | bench
     version: String,
     db_id: i64,
@@ -123,13 +124,16 @@ impl HsLoadPipeline {
             .map(|g| g.hash[..7.min(g.hash.len())].to_string())
             .unwrap_or_else(|| "nogit".to_string());
 
-        // Workspace packages: one per local component.
+        // Keep one unit record per local component so HIE modules and
+        // dependencies retain their component provenance. Database package
+        // identity is the Cabal package, not the component name.
         let mut ws_packages: Vec<WsPackage> = plan
             .local_units()
             .iter()
             .map(|u| WsPackage {
                 unit_id: u.id.clone(),
-                display_name: u.component_display_name(),
+                package_name: u.pkg_name.clone(),
+                component_name: u.component_display_name(),
                 kind: u.component_kind().to_string(),
                 version: format!("{}-{}", u.pkg_version, git7),
                 db_id: 0,
@@ -143,45 +147,14 @@ impl HsLoadPipeline {
                 "test" => 2,
                 _ => 3,
             };
-            (rank(&a.kind), a.display_name.clone()).cmp(&(rank(&b.kind), b.display_name.clone()))
+            (rank(&a.kind), a.package_name.clone(), a.component_name.clone()).cmp(&(
+                rank(&b.kind),
+                b.package_name.clone(),
+                b.component_name.clone(),
+            ))
         });
 
-        // Component display names must be unique (they are minard package
-        // names). A package's default lib and an exe often share the package
-        // name (e.g. forge's `lib` + `exe:forge`) — the exe keeps the bare
-        // name (it carries Main/bundle_module); others get a -kind suffix.
-        {
-            let mut counts: HashMap<String, usize> = HashMap::new();
-            for w in &ws_packages {
-                *counts.entry(w.display_name.clone()).or_default() += 1;
-            }
-            let mut taken: HashSet<String> = HashSet::new();
-            // First pass: exes claim their bare names.
-            for w in &ws_packages {
-                if w.kind == "exe" {
-                    taken.insert(w.display_name.clone());
-                }
-            }
-            for w in &mut ws_packages {
-                let colliding = counts[&w.display_name] > 1;
-                if colliding && w.kind != "exe" {
-                    w.display_name = format!("{}-{}", w.display_name, w.kind);
-                }
-                // Guarantee uniqueness even after suffixing.
-                let mut candidate = w.display_name.clone();
-                let mut i = 2;
-                while !taken.insert(candidate.clone()) && w.kind != "exe" {
-                    candidate = format!("{}-{}", w.display_name, i);
-                    i += 1;
-                }
-                if w.kind != "exe" {
-                    w.display_name = candidate;
-                }
-            }
-        }
-
-        // unit-id -> minard package name (workspace components use their
-        // post-rename display names; externals their package names)
+        // unit-id -> Cabal package name for both workspace and external units.
         let mut unit_pkg_name: HashMap<String, String> = HashMap::new();
         for u in &plan.install_plan {
             if !u.is_local() {
@@ -189,16 +162,20 @@ impl HsLoadPipeline {
             }
         }
         for w in &ws_packages {
-            unit_pkg_name.insert(w.unit_id.clone(), w.display_name.clone());
+            unit_pkg_name.insert(w.unit_id.clone(), w.package_name.clone());
         }
 
         // ---- Phase 4: package_versions + deps + snapshot_packages ----
         progress.set_message("Creating package versions...");
         let mut package_versions: Vec<PackageVersion> = Vec::new();
+        let mut seen_workspace_packages = HashSet::new();
         for ws in &ws_packages {
+            if !seen_workspace_packages.insert((ws.package_name.clone(), ws.version.clone())) {
+                continue;
+            }
             package_versions.push(PackageVersion {
                 id: self.id_gen.next_package_id(),
-                name: ws.display_name.clone(),
+                name: ws.package_name.clone(),
                 version: ws.version.clone(),
                 description: None,
                 license: None,
@@ -231,15 +208,21 @@ impl HsLoadPipeline {
         }
 
         let pkg_id_map = insert_package_versions_with_ids(conn, &package_versions)?;
-        let ws_names: HashSet<String> = ws_packages.iter().map(|w| w.display_name.clone()).collect();
+        let ws_names: HashSet<String> =
+            ws_packages.iter().map(|w| w.package_name.clone()).collect();
 
         // Resolve actual DB ids for workspace packages.
         for ws in &mut ws_packages {
-            if let Some(&id) = pkg_id_map.get(&(ws.display_name.clone(), ws.version.clone())) {
+            if let Some(&id) = pkg_id_map.get(&(ws.package_name.clone(), ws.version.clone())) {
                 ws.db_id = id;
             }
         }
-        let ws_pkg_ids: Vec<i64> = ws_packages.iter().map(|w| w.db_id).collect();
+        let ws_pkg_ids: Vec<i64> = ws_packages
+            .iter()
+            .map(|w| w.db_id)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
 
         // Content hashes before deletion (stale-annotation detection).
         let old_content_hashes = snapshot_content_hashes(conn, &ws_pkg_ids);
@@ -289,7 +272,7 @@ impl HsLoadPipeline {
             let key = if u.is_local() {
                 let ws = ws_packages.iter().find(|w| w.unit_id == u.id);
                 match ws {
-                    Some(w) => (w.display_name.clone(), w.version.clone()),
+                    Some(w) => (w.package_name.clone(), w.version.clone()),
                     None => continue,
                 }
             } else {
@@ -403,7 +386,7 @@ impl HsLoadPipeline {
             let display_name = if name_taken.insert(hm.module.clone()) {
                 hm.module.clone()
             } else {
-                let qualified = format!("{}.{}", ws.display_name, hm.module);
+                let qualified = format!("{}.{}", ws.component_name, hm.module);
                 if !name_taken.insert(qualified.clone()) {
                     // Same module in the same component twice — skip.
                     continue;
@@ -511,6 +494,7 @@ impl HsLoadPipeline {
                                 comments,
                                 source_span,
                                 source_code,
+                                is_exported: true,
                             });
                             top_decl_ids.insert(bare, decl_id);
                         }
@@ -571,6 +555,69 @@ impl HsLoadPipeline {
                             ));
                         }
                     }
+                }
+            }
+
+            // --- non-exported top-level declarations ---
+            // hiedb's `decls` holds every top-level declaration, not only the
+            // exported ones. Phase 8 already attributes calls to all of them,
+            // so indexing exports alone left function_calls naming callers
+            // that had no declarations row, and made declCount (and the
+            // internalDensity derived from it) measure export surface rather
+            // than module size. Constructors and record fields are skipped:
+            // they belong to their type, and are attached as children above.
+            if let Some(decls) = decls_by_file.get(&hm.hie_file) {
+                for d in decls {
+                    if !(occ::is_value(&d.occ) || occ::is_type(&d.occ))
+                        || occ::is_generated_value(&d.occ)
+                    {
+                        continue;
+                    }
+                    let bare = occ::bare(&d.occ).to_string();
+                    if !seen_decl_names.insert(bare.clone()) {
+                        continue;
+                    }
+                    let ns = occ::namespace(&d.occ);
+                    let kind = match lines.as_deref() {
+                        Some(l) => sniff_kind(l, d.sl, ns),
+                        None if ns == "t" => "data",
+                        None => "value",
+                    };
+
+                    let decl_id = self.id_gen.next_declaration_id();
+                    let (signature, comments, source_code, source_span) = self
+                        .render_declaration(
+                            &hoogle,
+                            &hm.module,
+                            &bare,
+                            Some(d),
+                            lines.as_deref(),
+                            rel_src.as_deref(),
+                        );
+
+                    all_declarations.push(Declaration {
+                        id: decl_id,
+                        module_id,
+                        name: bare.clone(),
+                        kind: kind.to_string(),
+                        type_signature: signature,
+                        type_ast: None,
+                        data_decl_type: match kind {
+                            "data" => Some("data".to_string()),
+                            "newtype" => Some("newtype".to_string()),
+                            _ => None,
+                        },
+                        type_arguments: None,
+                        roles: None,
+                        superclasses: None,
+                        fundeps: None,
+                        synonym_type: None,
+                        comments,
+                        source_span,
+                        source_code,
+                        is_exported: false,
+                    });
+                    top_decl_ids.insert(bare, decl_id);
                 }
             }
 

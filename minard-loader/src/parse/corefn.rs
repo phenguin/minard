@@ -340,10 +340,14 @@ mod tests {
                 "identifier": "myFunc",
                 "bindType": "NonRec",
                 "expression": {
-                    "type": "Var",
-                    "value": {
-                        "identifier": "map",
-                        "moduleName": ["Data", "Functor"]
+                    "type": "Abs",
+                    "argument": "value",
+                    "body": {
+                        "type": "Var",
+                        "value": {
+                            "identifier": "map",
+                            "moduleName": ["Data", "Functor"]
+                        }
                     }
                 }
             }]

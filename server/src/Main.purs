@@ -191,18 +191,11 @@ main = launchAff_ do
   """
   liftEffect $ log "Annotations table ready"
 
-  -- Resolve default snapshot from current git HEAD (try hash first, then branch name)
-  headHash <- liftEffect Unified.getGitHeadHash
-  branchName <- liftEffect Unified.getGitBranchName
-  liftEffect $ log $ "Git HEAD: " <> headHash <> " (" <> branchName <> ")"
-  mByHash <- if headHash == "" then pure Nothing
-    else Unified.findSnapshotIdByHash db headHash
-  mDefaultSnapshot <- case mByHash of
-    Just _ -> pure mByHash
-    Nothing -> if branchName == "" then pure Nothing
-      else Unified.findSnapshotIdByRef db branchName
-  liftEffect $ log $ "Default snapshot: " <> show mDefaultSnapshot
-  defaultSnapshotRef <- liftEffect $ Ref.new mDefaultSnapshot
+  -- The server checkout is not necessarily the loaded project. Leaving the
+  -- default unspecified lets each scoped query select that project's newest
+  -- snapshot. An explicit ?snapshot=N still selects historical data.
+  liftEffect $ log "Default snapshot: latest loaded project snapshot"
+  defaultSnapshotRef <- liftEffect $ Ref.new Nothing
 
   port <- liftEffect getPortFromEnv
   liftEffect do

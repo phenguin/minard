@@ -24,10 +24,12 @@ pub fn get_or_create_project(
 
     match existing {
         Ok(id) => {
-            // Update backend if project already exists
+            // A project name identifies its durable annotations; its checkout
+            // path may legitimately change when the same project is loaded
+            // from a different worktree.
             conn.execute(
-                "UPDATE projects SET primary_backend = ? WHERE id = ?",
-                params![primary_backend.as_str(), id],
+                "UPDATE projects SET repo_path = ?, primary_backend = ? WHERE id = ?",
+                params![repo_path, primary_backend.as_str(), id],
             )?;
             Ok(id)
         }
@@ -335,8 +337,8 @@ pub fn insert_declarations(conn: &Connection, decls: &[Declaration]) -> Result<(
         "INSERT OR IGNORE INTO declarations
          (id, module_id, name, kind, type_signature, type_ast,
           data_decl_type, type_arguments, roles, superclasses, fundeps,
-          synonym_type, comments, source_span, source_code)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          synonym_type, comments, source_span, source_code, is_exported)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )?;
 
     for decl in decls {
@@ -364,6 +366,7 @@ pub fn insert_declarations(conn: &Connection, decls: &[Declaration]) -> Result<(
             decl.comments,
             source_span_json,
             decl.source_code,
+            decl.is_exported,
         ])?;
     }
 
@@ -711,6 +714,7 @@ pub fn append_declarations(conn: &Connection, decls: &[Declaration]) -> Result<(
             decl.comments,
             source_span_json,
             decl.source_code,
+            decl.is_exported,
         ])?;
     }
     appender.flush()?;

@@ -132,6 +132,10 @@ pub struct Declaration {
     pub comments: Option<String>,
     pub source_span: Option<Value>,
     pub source_code: Option<String>,
+    /// Whether the module exports this declaration. Internal helpers are
+    /// indexed too, so structural metrics and the call graph agree on what a
+    /// declaration is; API-facing views filter on this.
+    pub is_exported: bool,
 }
 
 /// A child declaration (constructor, instance, class member)

@@ -10,30 +10,39 @@ pub struct GitInfo {
 
 /// Get current git info for a path
 pub fn get_git_info(path: &Path) -> Option<GitInfo> {
-    // Get the commit hash
-    let hash = get_git_hash(path)?;
-
-    // Try to get a ref name (branch or tag)
-    let ref_name = get_git_ref(path);
+    let (hash, ref_name) = get_git_hash(path)
+        .map(|hash| (hash, get_git_ref(path)))
+        .or_else(|| get_jj_hash(path).map(|hash| (hash, None)))?;
 
     Some(GitInfo { hash, ref_name })
 }
 
-/// Get the current git commit hash
-fn get_git_hash(path: &Path) -> Option<String> {
-    let output = Command::new("git")
-        .args(["rev-parse", "HEAD"])
+fn command_output(path: &Path, program: &str, args: &[&str]) -> Option<String> {
+    let output = Command::new(program)
+        .args(args)
         .current_dir(path)
         .output()
         .ok()?;
 
-    if output.status.success() {
-        let hash = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if !hash.is_empty() {
-            return Some(hash);
-        }
+    if !output.status.success() {
+        return None;
     }
-    None
+
+    let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!value.is_empty()).then_some(value)
+}
+
+/// Get the current git commit hash
+fn get_git_hash(path: &Path) -> Option<String> {
+    command_output(path, "git", &["rev-parse", "HEAD"])
+}
+
+fn get_jj_hash(path: &Path) -> Option<String> {
+    command_output(
+        path,
+        "jj",
+        &["log", "-r", "@", "--no-graph", "-T", "commit_id"],
+    )
 }
 
 /// Get the current git ref (branch name or tag)
@@ -75,12 +84,8 @@ fn get_git_ref(path: &Path) -> Option<String> {
 
 /// Check if a path is inside a git repository
 pub fn is_git_repo(path: &Path) -> bool {
-    Command::new("git")
-        .args(["rev-parse", "--git-dir"])
-        .current_dir(path)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    command_output(path, "git", &["rev-parse", "--git-dir"]).is_some()
+        || command_output(path, "jj", &["root"]).is_some()
 }
 
 #[cfg(test)]
