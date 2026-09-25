@@ -148,6 +148,19 @@ cd frontend && npx serve public -p 3001
 
 Open http://localhost:3001.
 
+### Tests
+
+```bash
+cd minard-loader && cargo test --release   # loader unit tests
+make test-api                              # API integration test
+```
+
+`make test-api` runs `test/api-integration.sh`. The script loads this
+repository into a throwaway DuckDB file, starts its own server on a free port,
+runs the assertions, and removes both on exit. It refuses port 3000 and any
+port that is already in use, so it cannot write test data into a real
+instance. Build the loader and the PureScript packages first.
+
 ### Haskell workspaces
 
 A Haskell project needs three build artifacts (all standard):
