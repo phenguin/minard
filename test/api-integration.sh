@@ -2,23 +2,84 @@
 # =============================================================================
 # Minard API Integration Tests
 #
-# Exercises the REST API against a running server on localhost:3000.
-# Requires: curl, python3 (for JSON parsing)
+# The test owns its whole environment. It never talks to a server it did not
+# start, so it cannot write fixture annotations into a real database:
+#
+#   1. create a temporary directory with a throwaway DuckDB file;
+#   2. load this repository into it with the loader (a self-scan, ~3 s);
+#   3. start the server from this checkout on a free port (never 3000);
+#   4. run the assertions against that server;
+#   5. on exit, stop the server and delete the directory (trap).
+#
+# Requires: curl, python3, node, a built server (spago build -p minard-server)
+# and a built loader (cd minard-loader && cargo build --release). The self-scan
+# reads this checkout's compiled output/, so build the PureScript packages
+# first.
 #
 # Usage:
-#   ./test/api-integration.sh          # Run all tests
-#   ./test/api-integration.sh --clean  # Run all tests + delete test data
+#   ./test/api-integration.sh      # or: make test-api
+#
+# Environment:
+#   MINARD_LOADER     loader binary (default: minard-loader/target/release/minard-loader)
+#   MINARD_TEST_PORT  port for the test server (default: a free port; 3000 is refused)
 # =============================================================================
 
 set -euo pipefail
 
-BASE="http://localhost:3000"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+LOADER="${MINARD_LOADER:-$ROOT/minard-loader/target/release/minard-loader}"
 PASS=0
 FAIL=0
-CREATED_IDS=()
-CLEAN=false
 
-[[ "${1:-}" == "--clean" ]] && CLEAN=true
+die() { printf "\033[31m%s\033[0m\n" "$1" >&2; exit 1; }
+
+# — Test environment —
+
+free_port() {
+  python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
+}
+
+[[ -x "$LOADER" ]] || die "Loader not found at $LOADER (cd minard-loader && cargo build --release)"
+[[ -f "$ROOT/output/Server.Main/index.js" ]] || die "Server not built (spago build -p minard-server)"
+
+PORT="${MINARD_TEST_PORT:-$(free_port)}"
+[[ "$PORT" != "3000" ]] || die "Refusing port 3000: it is the default port of a real Minard instance"
+BASE="http://127.0.0.1:$PORT"
+port_is_free() {
+  python3 -c 'import socket, sys; s = socket.socket(); s.bind(("0.0.0.0", int(sys.argv[1])))' "$1" 2>/dev/null
+}
+port_is_free "$PORT" \
+  || die "Port $PORT is in use; refusing to test against a server this script did not start"
+
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/minard-api-test.XXXXXX")"
+DB="$WORK_DIR/test.duckdb"
+SERVER_PID=""
+
+cleanup() {
+  if [[ -n "$SERVER_PID" ]]; then
+    kill "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true
+  fi
+  rm -rf "$WORK_DIR"
+}
+trap cleanup EXIT
+
+printf "\n\033[1mMinard API Integration Tests\033[0m\n"
+printf "Database: %s (throwaway)\n" "$DB"
+printf "Loading this repository into it...\n"
+"$LOADER" load --scan "$ROOT" -d "$DB" -q > "$WORK_DIR/loader.log" 2>&1 \
+  || { cat "$WORK_DIR/loader.log" >&2; die "Loader failed"; }
+
+(cd "$ROOT" && exec env MINARD_DB="$DB" PORT="$PORT" node server/run.js) \
+  > "$WORK_DIR/server.log" 2>&1 &
+SERVER_PID=$!
+
+for _ in $(seq 1 60); do
+  kill -0 "$SERVER_PID" 2>/dev/null || { cat "$WORK_DIR/server.log" >&2; die "Test server exited during startup"; }
+  curl -sf --max-time 1 "$BASE/health" >/dev/null 2>&1 && break
+  sleep 0.5
+done
+printf "Target: %s (test server, pid %s)\n\n" "$BASE" "$SERVER_PID"
 
 # — Helpers —
 
@@ -58,13 +119,10 @@ json_field() {
 
 # — Preflight —
 
-printf "\n\033[1mMinard API Integration Tests\033[0m\n"
-printf "Target: %s\n\n" "$BASE"
-
 HEALTH=$(curl -sf "$BASE/health" 2>/dev/null || echo "FAIL")
 if [[ "$HEALTH" != "OK" ]]; then
-  printf "\033[31mServer not running at %s\033[0m\n" "$BASE"
-  exit 1
+  cat "$WORK_DIR/server.log" >&2
+  die "Test server did not become healthy at $BASE"
 fi
 pass "Server is healthy"
 
@@ -121,7 +179,6 @@ ROOT=$(curl -sf -X POST "$BASE/api/v2/annotations" \
   }")
 ROOT_ID=$(echo "$ROOT" | json_field "['id']")
 ROOT_SUPERSEDES=$(echo "$ROOT" | json_field "['supersedes']")
-CREATED_IDS+=("$ROOT_ID")
 
 assert_not_empty "$ROOT_ID" "POST /annotations creates annotation (id=$ROOT_ID)"
 assert_eq "$ROOT_SUPERSEDES" "None" "Root annotation has supersedes=null"
@@ -143,8 +200,7 @@ assert_contains "$GOT_VALUE" "Test root annotation" "GET returns correct value"
 # List with filter
 LIST=$(curl -sf "$BASE/api/v2/annotations?target_type=module&target_id=$FIRST_MOD_NAME")
 LIST_COUNT=$(echo "$LIST" | json_field "['count']")
-[[ "$LIST_COUNT" -ge 1 ]] && pass "GET /annotations?target_id filter works (count=$LIST_COUNT)" \
-                            || fail "GET /annotations?target_id filter works (count=$LIST_COUNT)"
+assert_eq "$LIST_COUNT" "1" "GET /annotations?target_id filter returns the one new annotation"
 
 # PATCH status
 PATCHED=$(curl -sf -X PATCH "$BASE/api/v2/annotations/$ROOT_ID" \
@@ -180,7 +236,6 @@ REPLY1=$(curl -sf -X POST "$BASE/api/v2/annotations" \
   }")
 REPLY1_ID=$(echo "$REPLY1" | json_field "['id']")
 REPLY1_SUPER=$(echo "$REPLY1" | json_field "['supersedes']")
-CREATED_IDS+=("$REPLY1_ID")
 
 assert_not_empty "$REPLY1_ID" "POST reply with supersedes creates annotation (id=$REPLY1_ID)"
 assert_eq "$REPLY1_SUPER" "$ROOT_ID" "Reply supersedes points to root ($ROOT_ID)"
@@ -200,7 +255,6 @@ REPLY2=$(curl -sf -X POST "$BASE/api/v2/annotations" \
   }")
 REPLY2_ID=$(echo "$REPLY2" | json_field "['id']")
 REPLY2_SUPER=$(echo "$REPLY2" | json_field "['supersedes']")
-CREATED_IDS+=("$REPLY2_ID")
 
 assert_not_empty "$REPLY2_ID" "POST counter-reply creates annotation (id=$REPLY2_ID)"
 assert_eq "$REPLY2_SUPER" "$REPLY1_ID" "Counter-reply supersedes the reply ($REPLY1_ID)"
@@ -208,8 +262,7 @@ assert_eq "$REPLY2_SUPER" "$REPLY1_ID" "Counter-reply supersedes the reply ($REP
 # Verify the full chain via list endpoint
 CHAIN=$(curl -sf "$BASE/api/v2/annotations?target_type=module&target_id=$FIRST_MOD_NAME")
 CHAIN_COUNT=$(echo "$CHAIN" | json_field "['count']")
-[[ "$CHAIN_COUNT" -ge 3 ]] && pass "Thread has 3+ annotations (count=$CHAIN_COUNT)" \
-                             || fail "Thread has 3+ annotations (count=$CHAIN_COUNT)"
+assert_eq "$CHAIN_COUNT" "3" "Thread has exactly the 3 new annotations"
 
 # Verify chain integrity: each annotation's supersedes is correct
 CHAIN_OK=$(echo "$CHAIN" | python3 -c "
@@ -300,18 +353,24 @@ IMPORT_COUNT=$(echo "$IMPORTS" | json_field "['count']")
 assert_not_empty "$IMPORT_COUNT" "GET /all-imports returns bulk data (count=$IMPORT_COUNT)"
 
 # =============================================================================
-# Cleanup
+# 7. Code Scope
 # =============================================================================
 
-if $CLEAN; then
-  printf "\n\033[1m— Cleanup —\033[0m\n"
-  for id in "${CREATED_IDS[@]}"; do
-    curl -sf -X PATCH "$BASE/api/v2/annotations/$id" \
-      -H 'Content-Type: application/json' \
-      -d '{"status": "rejected"}' > /dev/null 2>&1
-  done
-  pass "Marked ${#CREATED_IDS[@]} test annotations as rejected"
-fi
+printf "\n\033[1m— Code Scope —\033[0m\n"
+
+# The self-scan is PureScript, whose modules have no component kind (NULL),
+# and unknown kinds count as production: the scope must keep every module.
+PROD_MOD_COUNT=$(curl -sf "$BASE/api/v2/modules?scope=production" | json_field "['count']")
+assert_eq "$PROD_MOD_COUNT" "$MOD_COUNT" "scope=production keeps modules of unknown component kind"
+
+ALL_MOD_COUNT=$(curl -sf "$BASE/api/v2/modules?scope=all" | json_field "['count']")
+assert_eq "$ALL_MOD_COUNT" "$MOD_COUNT" "scope=all equals the unscoped listing"
+
+HAS_KIND=$(curl -sf "$BASE/api/v2/modules/$FIRST_MOD_ID" | python3 -c "import sys,json; print('componentKind' in json.load(sys.stdin))")
+assert_eq "$HAS_KIND" "True" "GET /modules/:id exposes componentKind"
+
+BAD_SCOPE=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/v2/modules?scope=tests")
+assert_eq "$BAD_SCOPE" "400" "Unknown scope value returns 400"
 
 # =============================================================================
 # Summary

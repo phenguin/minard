@@ -148,6 +148,19 @@ cd frontend && npx serve public -p 3001
 
 Open http://localhost:3001.
 
+### Tests
+
+```bash
+cd minard-loader && cargo test --release   # loader unit tests
+make test-api                              # API integration test
+```
+
+`make test-api` runs `test/api-integration.sh`. The script loads this
+repository into a throwaway DuckDB file, starts its own server on a free port,
+runs the assertions, and removes both on exit. It refuses port 3000 and any
+port that is already in use, so it cannot write test data into a real
+instance. Build the loader and the PureScript packages first.
+
 ### Haskell workspaces
 
 A Haskell project needs three build artifacts (all standard):
@@ -178,6 +191,16 @@ and explore. Workspace "packages" are cabal components (`lib:foo`, `exe:bar`,
 (Hackage + boot libraries); function calls come from hiedb references
 attributed by declaration-span containment; git, metrics, topological layers,
 and annotations work exactly as for PureScript.
+
+Each module records the kind of Cabal component that compiles it
+(`modules.component_kind`: `lib`, `exe`, `test`, `bench`, `flib`). Test and
+benchmark modules are non-production code. The header's **Production only**
+switch (on by default, remembered per browser) hides them in every view; when
+it is off they are shown muted. The API side is the `scope` query parameter:
+module, package, namespace, search, call, and domain reads accept
+`?scope=production` (drop test and benchmark modules) or `?scope=all` (the
+default). PureScript workspaces record no component kind, so their modules
+always count as production.
 
 Registry (Hackage + GHC boot) packages are enriched with exposed-module
 lists, license, synopsis, and homepage from the cabal store's `package.db`

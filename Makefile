@@ -5,6 +5,7 @@
 #   start       — start server + frontend
 #   stop        — kill services (on configured ports, default 3000/3001)
 #   clean-test  — clone → bootstrap → start in /tmp (verifies repo is self-contained)
+#   test-api    — API integration test on its own server and throwaway database
 
 MINARD := $(shell pwd)
 DB     := database/ce-unified.duckdb
@@ -37,7 +38,7 @@ else
   LOADER := __NEEDS_BUILD__
 endif
 
-.PHONY: bootstrap start stop help clean-test bundle-static
+.PHONY: bootstrap start stop help clean-test bundle-static test-api
 
 help:
 	@echo "Minard — Code Cartography for PureScript"
@@ -47,6 +48,7 @@ help:
 	@echo "  make stop           Stop services"
 	@echo "  make bundle-static  Build frontend for GH Pages / minard.app (clone banner on)"
 	@echo "  make clean-test     Fresh clone → bootstrap → start in /tmp"
+	@echo "  make test-api       API integration test (own server + throwaway DB)"
 	@echo ""
 
 # =============================================================================
@@ -149,6 +151,14 @@ stop:
 	@lsof -ti :$(API_PORT) :$(FRONTEND_PORT) 2>/dev/null | xargs kill 2>/dev/null || true
 	@sleep 1
 	@echo "Stopped."
+
+# =============================================================================
+# test-api — starts its own server on a free port against a throwaway
+# database; it never touches a running instance or database/*.duckdb.
+# =============================================================================
+
+test-api:
+	@./test/api-integration.sh
 
 # =============================================================================
 # clean-test — full clone-to-running verification in /tmp

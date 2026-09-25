@@ -32,14 +32,23 @@ const q = (db, sql, params = []) =>
 
 const esc = (s) => String(s).replace(/'/g, "''");
 
+// The ids of this project's workspace modules that are in the code scope.
+// `inScope(alias)` is the scope's SQL predicate over a modules alias
+// (API.Scope.moduleInScope).
+const moduleScope = (wsScope, inScope) => `
+    SELECT sm.id FROM modules sm
+    WHERE sm.package_version_id IN (${wsScope}) AND ${inScope('sm')}`;
+
 export function getDomainSummaryJson_(db) {
-  return function () {
-    return getDomainSummary(db).catch((e) =>
-      JSON.stringify({ configured: false, reason: 'domain summary failed: ' + e.message, concepts: [], criticalPaths: [] }));
+  return function (inScope) {
+    return function () {
+      return getDomainSummary(db, inScope).catch((e) =>
+        JSON.stringify({ configured: false, reason: 'domain summary failed: ' + e.message, concepts: [], criticalPaths: [] }));
+    };
   };
 }
 
-async function getDomainSummary(db) {
+async function getDomainSummary(db, inScope) {
   const proj = await q(db,
     "SELECT id, COALESCE(repo_path, '.') AS repo_path FROM projects WHERE id = (SELECT MIN(id) FROM projects)");
   if (!proj.length) {
@@ -72,16 +81,18 @@ async function getDomainSummary(db) {
     WHERE sp.snapshot_id = (SELECT MAX(id) FROM snapshots WHERE project_id = ${projectId})
       AND pv.source = 'workspace'`;
 
+  const modScope = moduleScope(wsScope, inScope);
+
   const concepts = [];
   for (const c of cfg.concepts || []) {
     try {
-      concepts.push(await runConcept(db, wsScope, c));
+      concepts.push(await runConcept(db, modScope, c));
     } catch (e) {
       concepts.push({ ...c, error: e.message, total: 0, modules: [] });
     }
   }
 
-  const criticalPaths = await runCriticalPaths(db, wsScope, cfg, concepts);
+  const criticalPaths = await runCriticalPaths(db, modScope, cfg, concepts);
 
   const tour = (cfg.tour || []).map((st) => ({
     title: st.title || '', prose: st.prose || '',
@@ -90,7 +101,7 @@ async function getDomainSummary(db) {
   return JSON.stringify({ configured: true, projectId, configPath: cfgPath, concepts, criticalPaths, tour });
 }
 
-async function runConcept(db, wsScope, c) {
+async function runConcept(db, modScope, c) {
   const base = { id: c.id, name: c.name, kind: c.kind, description: c.description || '' };
 
   if (c.kind === 'signature-capture') {
@@ -99,7 +110,7 @@ async function runConcept(db, wsScope, c) {
       FROM declarations d
       JOIN modules m ON d.module_id = m.id,
       UNNEST(regexp_extract_all(d.type_signature, '${esc(c.pattern)}', 1)) AS t(sym)
-      WHERE m.package_version_id IN (${wsScope}) AND d.type_signature IS NOT NULL
+      WHERE m.id IN (${modScope}) AND d.type_signature IS NOT NULL
       GROUP BY 1, 2 ORDER BY 1, 2`);
     const symbols = [...new Set(rows.map((r) => r.sym))].sort();
     const byModule = new Map();
@@ -119,14 +130,14 @@ async function runConcept(db, wsScope, c) {
     const mods = await q(db, `
       SELECT m.name AS moduleName, COUNT(*) AS n
       FROM declarations d JOIN modules m ON d.module_id = m.id
-      WHERE m.package_version_id IN (${wsScope})
+      WHERE m.id IN (${modScope})
         AND d.type_signature IS NOT NULL
         AND regexp_matches(d.type_signature, '${esc(c.pattern)}')
       GROUP BY 1 ORDER BY n DESC`);
     const top = await q(db, `
       SELECT d.name AS name, m.name AS moduleName, substr(d.type_signature, 1, 140) AS sig
       FROM declarations d JOIN modules m ON d.module_id = m.id
-      WHERE m.package_version_id IN (${wsScope})
+      WHERE m.id IN (${modScope})
         AND d.type_signature IS NOT NULL
         AND regexp_matches(d.type_signature, '${esc(c.pattern)}')
       ORDER BY m.name, d.name LIMIT 60`);
@@ -144,7 +155,7 @@ async function runConcept(db, wsScope, c) {
     const mods = await q(db, `
       SELECT m.name AS moduleName, COUNT(d.id) AS n, COALESCE(MAX(m.loc), 0) AS loc
       FROM modules m LEFT JOIN declarations d ON d.module_id = m.id
-      WHERE m.package_version_id IN (${wsScope}) AND (${cond})
+      WHERE m.id IN (${modScope}) AND (${cond})
       GROUP BY 1 ORDER BY 1`);
     return { ...base, prefixes,
       total: mods.length,
@@ -159,7 +170,7 @@ async function runConcept(db, wsScope, c) {
       FROM child_declarations cd
       JOIN declarations d ON cd.declaration_id = d.id
       JOIN modules m ON d.module_id = m.id
-      WHERE m.package_version_id IN (${wsScope})
+      WHERE m.id IN (${modScope})
         AND cd.kind = 'instance'
         AND SPLIT_PART(cd.type_signature, ' ', 1) IN (${classes})
       ORDER BY clazz, moduleName, instanceName`);
@@ -179,11 +190,12 @@ async function runConcept(db, wsScope, c) {
                d.type_signature AS sig, d.comments AS doc,
                (SELECT COUNT(DISTINCT fc.caller_module_id || '.' || fc.caller_name)
                 FROM function_calls fc
-                WHERE fc.callee_module = m.name AND fc.callee_name = d.name) AS callers,
+                WHERE fc.callee_module = m.name AND fc.callee_name = d.name
+                  AND fc.caller_module_id IN (${modScope})) AS callers,
                (SELECT COUNT(*) FROM function_calls fc
                 WHERE fc.caller_module_id = m.id AND fc.caller_name = d.name) AS callees
         FROM declarations d JOIN modules m ON d.module_id = m.id
-        WHERE m.package_version_id IN (${wsScope})
+        WHERE m.id IN (${modScope})
           AND m.name = '${esc(seed.module)}' AND d.name = '${esc(seed.decl)}'
         LIMIT 1`);
       if (rows.length) {
@@ -204,15 +216,15 @@ async function runConcept(db, wsScope, c) {
   return { ...base, error: 'unknown concept kind: ' + c.kind, total: 0, modules: [] };
 }
 
-async function runCriticalPaths(db, wsScope, cfg, concepts) {
+async function runCriticalPaths(db, modScope, cfg, concepts) {
   const paths = cfg.criticalPaths || [];
   if (!paths.length) return [];
 
-  // Call-graph edges within the workspace scope.
+  // Call-graph edges from workspace modules in the code scope.
   const edgeRows = await q(db, `
     SELECT m.name AS cm, fc.caller_name AS cn, fc.callee_module AS xm, fc.callee_name AS xn
     FROM function_calls fc JOIN modules m ON fc.caller_module_id = m.id
-    WHERE m.package_version_id IN (${wsScope})`);
+    WHERE m.id IN (${modScope})`);
   const edges = new Map();
   for (const r of edgeRows) {
     const k = r.cm + ' ' + r.cn;
@@ -266,7 +278,7 @@ async function runCriticalPaths(db, wsScope, cfg, concepts) {
     const meta = pairs.length ? await q(db, `
       SELECT m.name AS moduleName, d.name AS decl, d.kind AS kind, substr(d.type_signature, 1, 200) AS sig
       FROM declarations d JOIN modules m ON d.module_id = m.id
-      WHERE m.package_version_id IN (${wsScope}) AND (${pairs.join(' OR ')})`) : [];
+      WHERE m.id IN (${modScope}) AND (${pairs.join(' OR ')})`) : [];
     const metaMap = new Map(meta.map((r) => [r.moduleName + ' ' + r.decl, r]));
 
     for (const seg of segments) {
@@ -293,17 +305,21 @@ async function runCriticalPaths(db, wsScope, cfg, concepts) {
 // ============================================================================
 
 export function getDomainDeclJson_(db) {
-  return function (moduleName) {
-    return function (declName) {
-      return function () {
-        return getDomainDecl(db, moduleName || null, declName).catch((e) =>
-          JSON.stringify({ found: false, reason: 'lookup failed: ' + e.message }));
+  return function (inScope) {
+    return function (moduleName) {
+      return function (declName) {
+        return function () {
+          return getDomainDecl(db, inScope, moduleName || null, declName).catch((e) =>
+            JSON.stringify({ found: false, reason: 'lookup failed: ' + e.message }));
+        };
       };
     };
   };
 }
 
-async function getDomainDecl(db, moduleName, declName) {
+// The declaration itself resolves in the whole workspace; its callers are
+// limited to the code scope.
+async function getDomainDecl(db, inScope, moduleName, declName) {
   const proj = await q(db,
     "SELECT id, COALESCE(repo_path, '.') AS repo_path FROM projects WHERE id = (SELECT MIN(id) FROM projects)");
   if (!proj.length) return JSON.stringify({ found: false, reason: 'no projects loaded' });
@@ -372,11 +388,11 @@ async function getDomainDecl(db, moduleName, declName) {
 
   const callers = await q(db, `
     SELECT m.name AS moduleName, fc.caller_name AS name, COUNT(*) AS n,
-           MAX(d2.type_signature) AS sig
+           MAX(d2.type_signature) AS sig, MAX(m.component_kind) AS componentKind
     FROM function_calls fc
     JOIN modules m ON fc.caller_module_id = m.id
     LEFT JOIN declarations d2 ON d2.module_id = m.id AND d2.name = fc.caller_name
-    WHERE m.package_version_id IN (${wsScope})
+    WHERE m.id IN (${moduleScope(wsScope, inScope)})
       AND fc.callee_module = '${esc(d.moduleName)}' AND fc.callee_name = '${esc(declName)}'
     GROUP BY 1, 2 ORDER BY n DESC, 1, 2 LIMIT 40`);
 
@@ -406,7 +422,8 @@ async function getDomainDecl(db, moduleName, declName) {
       ? cands.slice(1).map((c) => ({ moduleName: c.moduleName, name: c.name, kind: c.kind }))
       : [],
     children: children.map((c) => ({ name: c.name, kind: c.kind, sig: c.sig, doc: c.doc })),
-    callers: callers.map((r) => ({ moduleName: r.moduleName, name: r.name, n: Number(r.n), sig: r.sig, internal: true })),
+    callers: callers.map((r) => ({ moduleName: r.moduleName, name: r.name, n: Number(r.n), sig: r.sig, internal: true,
+      componentKind: r.componentKind || null })),
     callees: callees.map((r) => ({ moduleName: r.moduleName, name: r.name, n: Number(r.n), sig: r.sig, internal: internalMods.has(r.moduleName) }))
   });
 }
@@ -417,9 +434,11 @@ async function getDomainDecl(db, moduleName, declName) {
 // ============================================================================
 
 export function getDomainOrientationJson_(db) {
-  return function () {
-    return getDomainOrientation(db).catch((e) =>
-      JSON.stringify({ ok: false, reason: 'orientation failed: ' + e.message }));
+  return function (isProduction) {
+    return function () {
+      return getDomainOrientation(db, isProduction).catch((e) =>
+        JSON.stringify({ ok: false, reason: 'orientation failed: ' + e.message }));
+    };
   };
 }
 
@@ -430,7 +449,9 @@ const firstSentences = (doc, n = 2) => {
   return parts.slice(0, n).join(' ');
 };
 
-async function getDomainOrientation(db) {
+// `isProduction(alias)` is the SQL predicate for production modules
+// (API.Scope.productionModule): orientation always ranks production code.
+async function getDomainOrientation(db, isProduction) {
   const proj = await q(db,
     "SELECT id FROM projects WHERE id = (SELECT MIN(id) FROM projects)");
   if (!proj.length) return JSON.stringify({ ok: false, reason: 'no projects loaded' });
@@ -441,11 +462,16 @@ async function getDomainOrientation(db) {
     WHERE sp.snapshot_id = (SELECT MAX(id) FROM snapshots WHERE project_id = ${projectId})
       AND pv.source = 'workspace'`;
   // Role scoping: rankings answer "what matters in the PRODUCT" — test and
-  // example packages pollute every metric (a third of forge's modules are
-  // tests), so they are excluded from the ranked sets.
-  const coreScope = wsScope + `
+  // example code pollutes every metric (a third of forge's modules are
+  // tests), so it is excluded from the ranked sets: modules of test and
+  // benchmark components, plus packages named like tests or examples (the
+  // only signal for backends that do not record component kinds).
+  const corePackages = wsScope + `
       AND pv.name NOT SIMILAR TO '.*(test|spec|tests).*'
       AND pv.name NOT SIMILAR TO '.*(example|demo).*'`;
+  const coreScope = `
+    SELECT cm0.id FROM modules cm0
+    WHERE cm0.package_version_id IN (${corePackages}) AND ${isProduction('cm0')}`;
 
   // ---- Core modules: ranked by who depends on them ----
   // afferent imports + distinct calling modules + a churn signal, LOC-aware.
@@ -453,13 +479,13 @@ async function getDomainOrientation(db) {
     WITH ws_mods AS (
       SELECT m.id, m.name, m.comments, m.loc, pv.name AS pkg
       FROM modules m JOIN package_versions pv ON m.package_version_id = pv.id
-      WHERE m.package_version_id IN (${coreScope})
+      WHERE m.id IN (${coreScope})
     ),
     callin AS (
       SELECT fc.callee_module AS name, COUNT(DISTINCT fc.caller_module_id) AS caller_mods
       FROM function_calls fc
       JOIN modules cm ON cm.id = fc.caller_module_id
-      WHERE cm.package_version_id IN (${coreScope}) AND fc.is_cross_module
+      WHERE cm.id IN (${coreScope}) AND fc.is_cross_module
       GROUP BY 1
     )
     SELECT w.name AS moduleName, w.pkg AS packageName, w.comments AS doc, w.loc AS loc,
@@ -491,7 +517,7 @@ async function getDomainOrientation(db) {
     JOIN modules dm ON dm.name = fc.callee_module AND dm.package_version_id IN (${wsScope})
     JOIN package_versions dpv ON dpv.id = dm.package_version_id
     JOIN declarations d ON d.module_id = dm.id AND d.name = fc.callee_name AND d.kind IN ('value', 'foreign')
-    WHERE cm.package_version_id IN (${coreScope}) AND fc.is_cross_module
+    WHERE cm.id IN (${coreScope}) AND fc.is_cross_module
       AND dpv.name NOT LIKE '%test%' AND dpv.name NOT LIKE '%spec%'
     GROUP BY 1, 2
     ORDER BY callerMods DESC, sites DESC
@@ -501,12 +527,12 @@ async function getDomainOrientation(db) {
   const typeDecls = await q(db, `
     SELECT d.id AS declId, d.name AS name, m.name AS moduleName, d.kind AS kind, d.comments AS doc
     FROM declarations d JOIN modules m ON d.module_id = m.id
-    WHERE m.package_version_id IN (${coreScope})
+    WHERE m.id IN (${coreScope})
       AND d.kind IN ('data', 'newtype', 'type_synonym', 'type_class')`);
   const sigs = await q(db, `
     SELECT m.name AS moduleName, d.type_signature AS sig
     FROM declarations d JOIN modules m ON d.module_id = m.id
-    WHERE m.package_version_id IN (${coreScope}) AND d.type_signature IS NOT NULL`);
+    WHERE m.id IN (${coreScope}) AND d.type_signature IS NOT NULL`);
   const childCounts = await q(db, `
     SELECT cd.declaration_id AS id, cd.kind AS kind, COUNT(*) AS n
     FROM child_declarations cd
@@ -543,12 +569,12 @@ async function getDomainOrientation(db) {
     .sort((a, b) => b.mentioningModules - a.mentioningModules)
     .slice(0, 14);
 
-  // ---- Periphery: workspace modules nothing imports or calls into ----
+  // ---- Periphery: workspace modules nothing imports or production code calls into ----
   const periphery = await q(db, `
     WITH ws_mods AS (
       SELECT m.id, m.name, m.comments, m.loc, pv.name AS pkg, pv.bundle_module AS bundle
       FROM modules m JOIN package_versions pv ON m.package_version_id = pv.id
-      WHERE m.package_version_id IN (${coreScope})
+      WHERE m.id IN (${coreScope})
     )
     SELECT w.name AS moduleName, w.pkg AS packageName, w.comments AS doc, w.loc AS loc,
            (w.bundle IS NOT NULL) AS hasBundle,
@@ -560,7 +586,7 @@ async function getDomainOrientation(db) {
         SELECT 1 FROM function_calls fc
         JOIN modules cm ON cm.id = fc.caller_module_id
         WHERE fc.callee_module = w.name AND fc.is_cross_module
-          AND cm.package_version_id IN (${wsScope}))
+          AND cm.id IN (${moduleScope(wsScope, isProduction)}))
       AND w.name <> COALESCE(w.bundle, '')
     ORDER BY COALESCE(w.loc, 0) DESC
     LIMIT 30`);
@@ -575,7 +601,7 @@ async function getDomainOrientation(db) {
     if (layers.length) {
       const mods = await q(db, `
         SELECT m.id, m.name FROM modules m
-        WHERE m.package_version_id IN (${coreScope})`);
+        WHERE m.id IN (${coreScope})`);
       const layerOf = (name) => {
         for (let i = 0; i < layers.length; i++) {
           for (const p of layers[i].prefixes || []) {
@@ -590,7 +616,7 @@ async function getDomainOrientation(db) {
         SELECT DISTINCT mi.module_id AS src, mi.imported_module AS dst
         FROM module_imports mi
         JOIN modules m ON m.id = mi.module_id
-        WHERE m.package_version_id IN (${coreScope})`);
+        WHERE m.id IN (${coreScope})`);
       const n = layers.length;
       const matrix = Array.from({ length: n }, () => Array(n).fill(0));
       for (const e of edges) {

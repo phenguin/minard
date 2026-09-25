@@ -25,7 +25,7 @@ use crate::loader::postload::{
     update_coupling_metrics, update_module_metrics,
 };
 use crate::model::{
-    Backend, ChildDeclaration, Declaration, LoadStats, Module, PackageDependency, PackageVersion,
+    Backend, ChildDeclaration, ComponentKind, Declaration, LoadStats, Module, PackageDependency, PackageVersion,
     Snapshot, SnapshotPackage,
 };
 use crate::progress::ProgressReporter;
@@ -47,7 +47,7 @@ struct WsPackage {
     unit_id: String,
     package_name: String,
     component_name: String,
-    kind: String, // lib | exe | test | bench
+    kind: ComponentKind,
     version: String,
     db_id: i64,
 }
@@ -130,25 +130,27 @@ impl HsLoadPipeline {
         let mut ws_packages: Vec<WsPackage> = plan
             .local_units()
             .iter()
-            .map(|u| WsPackage {
-                unit_id: u.id.clone(),
-                package_name: u.pkg_name.clone(),
-                component_name: u.component_display_name(),
-                kind: u.component_kind().to_string(),
-                version: format!("{}-{}", u.pkg_version, git7),
-                db_id: 0,
+            .filter_map(|u| {
+                Some(WsPackage {
+                    unit_id: u.id.clone(),
+                    package_name: u.pkg_name.clone(),
+                    component_name: u.component_display_name(),
+                    kind: u.component_kind()?,
+                    version: format!("{}-{}", u.pkg_version, git7),
+                    db_id: 0,
+                })
             })
             .collect();
         // Stable order: libs first, then exe/test/bench alphabetical.
         ws_packages.sort_by(|a, b| {
-            let rank = |k: &str| match k {
-                "lib" => 0,
-                "exe" => 1,
-                "test" => 2,
-                _ => 3,
+            let rank = |k: ComponentKind| match k {
+                ComponentKind::Lib => 0,
+                ComponentKind::Exe => 1,
+                ComponentKind::Test => 2,
+                ComponentKind::Bench | ComponentKind::Flib => 3,
             };
-            (rank(&a.kind), a.package_name.clone(), a.component_name.clone()).cmp(&(
-                rank(&b.kind),
+            (rank(a.kind), a.package_name.clone(), a.component_name.clone()).cmp(&(
+                rank(b.kind),
                 b.package_name.clone(),
                 b.component_name.clone(),
             ))
@@ -410,6 +412,7 @@ impl HsLoadPipeline {
                 path: rel_src.clone(),
                 comments: hoogle.module_docs.get(&hm.module).cloned(),
                 loc,
+                component_kind: Some(ws.kind),
             });
             module_index.push((module_id, hm.hie_file.clone(), hm.module.clone()));
 
@@ -720,6 +723,8 @@ impl HsLoadPipeline {
                         path: None,
                         comments: None,
                         loc: None,
+                        // Registry modules are the exposed modules of a library.
+                        component_kind: Some(ComponentKind::Lib),
                     });
                 }
                 stats.registry_packages_loaded += 1;

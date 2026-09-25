@@ -758,6 +758,7 @@ impl LoadPipeline {
                 .map(|s| s.to_string()),
             comments: docs.comments.clone(),
             loc,
+            component_kind: None,
         };
 
         // Read the source file for extracting declaration source code.

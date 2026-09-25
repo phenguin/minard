@@ -32,6 +32,8 @@ module CE2.Data.Loader.Transform
 
 import Prelude
 
+import CE2.Data.CodeScope (isNonProduction)
+
 import Data.Array as Array
 import Data.Foldable (foldl)
 import Data.Foldable (maximum) as Foldable
@@ -113,12 +115,13 @@ type V2Package =
   , topoLayer :: Int
   }
 
--- | V2 module list item (structural alias matching V2ModuleListItem)
+-- | V2 module list item (GET /api/v2/modules)
 type V2ModuleListItem =
   { id :: Int
   , name :: String
   , path :: Maybe String
   , loc :: Maybe Int
+  , componentKind :: Maybe String  -- lib | exe | test | bench | flib; Nothing when unknown
   , package :: { id :: Int, name :: String, version :: String, source :: String }
   , namespacePath :: Maybe String
   , declarationCount :: Int
@@ -293,6 +296,7 @@ mkPackageNode _allPackages totalPackages packageLocMap packageLayerMap packagesB
     , topoY: ty
     , topoLayer: layer
     , source: "registry"
+    , nonProduction: false
     }
 
 mkModuleNode
@@ -364,6 +368,7 @@ mkModuleNode name idx modulesObj locMap packageIdMap _moduleIdMap packageCount _
     , topoY: 0.0
     , topoLayer: 0
     , source: "registry"
+    , nonProduction: false
     }
 
 -- =============================================================================
@@ -467,6 +472,7 @@ transformV2ToModel v2Packages v2Modules v2Imports =
         , topoY: ty
         , topoLayer: layer
         , source: pkg.source
+        , nonProduction: false
         }
 
     -- Build package source map for module nodes
@@ -540,6 +546,7 @@ transformV2ToModel v2Packages v2Modules v2Imports =
         , topoY: pkgTopoY
         , topoLayer: pkgTopoLayer
         , source: fromMaybe "registry" (Map.lookup m.package.name packageSourceMap)
+        , nonProduction: isNonProduction m.componentKind
         }
 
     -- =========================================================================

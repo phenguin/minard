@@ -148,6 +148,7 @@ computeModulePositions config modules =
       , name: config.packageName
       , path: Nothing
       , loc: Nothing
+      , componentKind: Nothing
       , package: { id: 0, name: config.packageName, version: "", source: "workspace" }
       , namespacePath: Nothing
       , declarationCount: 0

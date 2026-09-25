@@ -113,6 +113,11 @@ CREATE TABLE IF NOT EXISTS modules (
     path                VARCHAR,
     comments            TEXT,
     loc                 INTEGER,
+    -- Cabal component kind: lib | exe | test | bench | flib. NULL when the
+    -- backend does not know it. test and bench are non-production code.
+    -- Keep it the last column: the Appender writes by position, and a
+    -- migrated table gains this column at the end.
+    component_kind      VARCHAR,
     UNIQUE(package_version_id, name)
 );
 
@@ -464,6 +469,8 @@ fn run_migrations(conn: &Connection) -> Result<()> {
         // TABLE is omitted here; DEFAULT TRUE still backfills every row.
         conn.execute_batch("ALTER TABLE declarations ADD COLUMN is_exported BOOLEAN DEFAULT TRUE")?;
     }
+    // Existing rows stay NULL (unknown) until the next load of their project.
+    conn.execute_batch("ALTER TABLE modules ADD COLUMN IF NOT EXISTS component_kind VARCHAR")?;
     Ok(())
 }
 
@@ -642,5 +649,85 @@ impl DbStats {
         lines.push(format!("  {} dependencies", self.dependency_count));
 
         lines.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::append_modules;
+    use crate::model::{ComponentKind, Module};
+
+    fn module(id: i64, name: &str, kind: Option<ComponentKind>) -> Module {
+        Module {
+            id,
+            package_version_id: 1,
+            namespace_id: None,
+            name: name.to_string(),
+            path: None,
+            comments: None,
+            loc: None,
+            component_kind: kind,
+        }
+    }
+
+    fn stored_kinds(conn: &Connection) -> Vec<(String, Option<String>)> {
+        let mut stmt = conn
+            .prepare("SELECT name, component_kind FROM modules ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn modules_store_their_component_kind() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        conn.execute_batch("INSERT INTO package_versions (id, name, version) VALUES (1, 'app', '0.1')")
+            .unwrap();
+        append_modules(
+            &conn,
+            &[
+                module(1, "App", Some(ComponentKind::Lib)),
+                module(2, "AppSpec", Some(ComponentKind::Test)),
+                module(3, "Main", None),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            stored_kinds(&conn),
+            vec![
+                ("App".to_string(), Some("lib".to_string())),
+                ("AppSpec".to_string(), Some("test".to_string())),
+                ("Main".to_string(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn migration_adds_component_kind_to_an_existing_modules_table() {
+        let conn = Connection::open_in_memory().unwrap();
+        // The modules table as created before component_kind existed.
+        conn.execute_batch(
+            "CREATE TABLE modules (
+                id INTEGER PRIMARY KEY, package_version_id INTEGER NOT NULL,
+                namespace_id INTEGER, name VARCHAR NOT NULL, path VARCHAR,
+                comments TEXT, loc INTEGER, UNIQUE(package_version_id, name));
+             INSERT INTO modules (id, package_version_id, name) VALUES (1, 1, 'Old');",
+        )
+        .unwrap();
+        init_schema(&conn).unwrap();
+        // Running the migration twice is harmless: it runs on every load.
+        init_schema(&conn).unwrap();
+        append_modules(&conn, &[module(2, "OldSpec", Some(ComponentKind::Test))]).unwrap();
+        assert_eq!(
+            stored_kinds(&conn),
+            vec![
+                ("Old".to_string(), None),
+                ("OldSpec".to_string(), Some("test".to_string())),
+            ]
+        );
     }
 }

@@ -257,6 +257,7 @@ pub fn load_registry_modules_from_output(
                     .map(|s| s.to_string()),
                 comments: docs.comments.clone(),
                 loc,
+                component_kind: None,
             };
 
             // Parse declarations
@@ -591,6 +592,7 @@ pub fn load_extra_modules_from_output(
                     .map(|s| s.to_string()),
                 comments: docs.comments.clone(),
                 loc,
+                component_kind: None,
             };
 
             for decl in &docs.declarations {

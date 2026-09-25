@@ -168,8 +168,8 @@ pub fn insert_package_dependencies(conn: &Connection, deps: &[PackageDependency]
 pub fn insert_modules(conn: &Connection, modules: &[Module]) -> Result<()> {
     let mut stmt = conn.prepare(
         "INSERT OR IGNORE INTO modules
-         (id, package_version_id, namespace_id, name, path, comments, loc)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+         (id, package_version_id, namespace_id, name, path, comments, loc, component_kind)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )?;
 
     for module in modules {
@@ -181,6 +181,7 @@ pub fn insert_modules(conn: &Connection, modules: &[Module]) -> Result<()> {
             module.path,
             module.comments,
             module.loc,
+            module.component_kind.map(|k| k.as_str()),
         ])?;
     }
 
@@ -200,8 +201,8 @@ pub fn insert_modules_with_dedup(
 
     let mut insert_stmt = conn.prepare(
         "INSERT OR IGNORE INTO modules
-         (id, package_version_id, namespace_id, name, path, comments, loc)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+         (id, package_version_id, namespace_id, name, path, comments, loc, component_kind)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )?;
 
     let mut query_stmt = conn.prepare(
@@ -218,6 +219,7 @@ pub fn insert_modules_with_dedup(
             module.path,
             module.comments,
             module.loc,
+            module.component_kind.map(|k| k.as_str()),
         ])?;
 
         // Query back the actual ID
@@ -677,6 +679,7 @@ pub fn append_modules(conn: &Connection, modules: &[Module]) -> Result<()> {
             module.path,
             module.comments,
             module.loc,
+            module.component_kind.map(|k| k.as_str()),
         ])?;
     }
     appender.flush()?;

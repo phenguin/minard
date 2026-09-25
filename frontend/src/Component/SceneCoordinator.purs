@@ -77,6 +77,7 @@ import CE2.Component.Header.Navigation as Navigation
 import CE2.Component.Header.Search as Search
 
 import CE2.Containers as C
+import CE2.Data.CodeScope as CodeScope
 import CE2.Data.Loader as Loader
 import CE2.Scene (Scene(..), sceneFromString, sceneToString)
 import CE2.Viz.DependencyMatrix as DependencyMatrix
@@ -248,6 +249,7 @@ renderHeaderBar state =
                   { onNavigateTo: NavigateTo
                   , onArmSync: ArmSync
                   , onConfirmSync: ConfirmSync
+                  , onToggleCodeScope: ToggleCodeScope
                   }
               <> []
             )
@@ -1530,6 +1532,8 @@ handleAction = case _ of
       Nothing -> pure unit
 
   SearchDismiss -> Search.Handler.handleSearchDismiss
+
+  ToggleCodeScope -> liftEffect CodeScope.toggleCodeScope
 
   -- Two-click sync: arm → confirm → execute
   ArmSync -> do

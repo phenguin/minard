@@ -4,6 +4,7 @@ import Prelude
 
 import Data.Generic.Rep (class Generic)
 import Data.Int (fromString) as Int
+import Data.Either (Either(..))
 import Data.Maybe (Maybe(..), fromMaybe)
 import Database.DuckDB as DB
 import Effect (Effect)
@@ -12,13 +13,14 @@ import Effect.Class (liftEffect)
 import Effect.Console (log)
 import Effect.Ref as Ref
 import Foreign.Object as Object
-import HTTPurple (Method(..), serve, ok, ok', toString)
+import HTTPurple (Method(..), serve, ok, ok', badRequest, toString)
 import HTTPurple.Headers (headers)
 import Routing.Duplex (RouteDuplex', root, path, int, segment)
 import Routing.Duplex.Generic (noArgs, sum)
 import API.Annotations as Annotations
 import API.Domain as Domain
 import API.Projects as Projects
+import API.Scope (parseCodeScope)
 import API.Snapshots as Snapshots
 import API.Unified as Unified
 
@@ -191,6 +193,13 @@ main = launchAff_ do
   """
   liftEffect $ log "Annotations table ready"
 
+  -- Queries read modules.component_kind. The loader adds it on its next
+  -- load; add it here too, so a database loaded by an older loader still
+  -- serves (its modules count as production until reloaded).
+  DB.exec db """
+    ALTER TABLE IF EXISTS modules ADD COLUMN IF NOT EXISTS component_kind VARCHAR;
+  """
+
   -- The server checkout is not necessarily the loaded project. Leaving the
   -- default unspecified lets each scoped query select that project's newest
   -- snapshot. An explicit ?snapshot=N still selects historical data.
@@ -243,9 +252,16 @@ main = launchAff_ do
     log "  POST /api/v2/projects/load               - Load project via loader"
     log "  DELETE /api/v2/projects/:id              - Delete project + data"
     log "  GET /health                              - Health check"
+    log ""
+    log "Module, package, namespace, search, call, and domain reads accept"
+    log "?scope=production to drop test and benchmark modules (default: all)."
   where
   corsHeaders = headers { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Content-Type" }
-  mkRouter dbRef defaultSnapshotRef dbPath { route: r, query, method, body } = do
+  mkRouter dbRef defaultSnapshotRef dbPath request@{ query } =
+    case parseCodeScope (Object.lookup "scope" query) of
+      Left err -> badRequest err
+      Right scope -> route' dbRef defaultSnapshotRef dbPath scope request
+  route' dbRef defaultSnapshotRef dbPath scope { route: r, query, method, body } = do
     db <- liftEffect $ Ref.read dbRef
     mDefaultSnapshot <- liftEffect $ Ref.read defaultSnapshotRef
     let mProject = Object.lookup "project" query >>= Int.fromString
@@ -258,40 +274,40 @@ main = launchAff_ do
             Nothing -> mDefaultSnapshot
     case r of
       V2Stats -> Unified.getStats db
-      V2ListPackages -> Unified.listPackages db mProject mSnapshot
+      V2ListPackages -> Unified.listPackages db scope mProject mSnapshot
       V2UnusedPackages -> Unified.listUnusedPackages db mProject
-      V2GetPackage pkgId -> Unified.getPackage db pkgId
-      V2ListModules -> Unified.listModules db mProject mSnapshot
+      V2GetPackage pkgId -> Unified.getPackage db scope pkgId
+      V2ListModules -> Unified.listModules db scope mProject mSnapshot
       V2GetModule modId -> Unified.getModule db modId
       V2GetModuleDeclarations modId -> Unified.getModuleDeclarations db modId
       V2GetModuleImports modId -> Unified.getModuleImports db modId
       V2GetModuleCalls modId -> Unified.getModuleCalls db modId
       V2GetModuleReexports modId -> Unified.getModuleReexports db modId
-      V2GetAllImports -> Unified.getAllImports db mProject mSnapshot
-      V2GetAllCalls -> Unified.getAllCalls db mProject mSnapshot
-      V2GetModuleDeclarationStats -> Unified.getModuleDeclarationStats db
-      V2GetModuleStructuralComplexity -> Unified.getModuleStructuralComplexity db
-      V2ListNamespaces -> Unified.listNamespaces db
-      V2GetNamespace nsPath -> Unified.getNamespace db nsPath
-      V2NamespaceTree -> Unified.getNamespaceTree db
-      V2NamespacePackages -> Unified.getNamespacePackages db
-      V2SearchDeclarations q -> Unified.searchDeclarations db q
-      V2Search q -> Unified.searchAll db q
-      V2PolyglotSummary -> Unified.getPolyglotSummary db
-      V2TypeClassStats -> Unified.getTypeClassStats db
-      V2DomainSummary -> Domain.getDomainSummary db
+      V2GetAllImports -> Unified.getAllImports db scope mProject mSnapshot
+      V2GetAllCalls -> Unified.getAllCalls db scope mProject mSnapshot
+      V2GetModuleDeclarationStats -> Unified.getModuleDeclarationStats db scope
+      V2GetModuleStructuralComplexity -> Unified.getModuleStructuralComplexity db scope
+      V2ListNamespaces -> Unified.listNamespaces db scope
+      V2GetNamespace nsPath -> Unified.getNamespace db scope nsPath
+      V2NamespaceTree -> Unified.getNamespaceTree db scope
+      V2NamespacePackages -> Unified.getNamespacePackages db scope
+      V2SearchDeclarations q -> Unified.searchDeclarations db scope q
+      V2Search q -> Unified.searchAll db scope q
+      V2PolyglotSummary -> Unified.getPolyglotSummary db scope
+      V2TypeClassStats -> Unified.getTypeClassStats db scope
+      V2DomainSummary -> Domain.getDomainSummary db scope
       V2DomainOrientation -> Domain.getDomainOrientation db
       V2DomainDecl ->
         case Object.lookup "name" query of
           Just declName ->
-            Domain.getDomainDecl db (fromMaybe "" (Object.lookup "module" query)) declName
+            Domain.getDomainDecl db scope (fromMaybe "" (Object.lookup "module" query)) declName
           Nothing -> ok "{ \"error\": \"name query param required\" }"
       V2GitStatus -> Unified.getGitStatus db
       V2GetDeclarationUsage ->
         let mModule = Object.lookup "module" query
             mDecl = Object.lookup "decl" query
         in case mModule, mDecl of
-          Just moduleName, Just declName -> Unified.getDeclarationUsage db moduleName declName
+          Just moduleName, Just declName -> Unified.getDeclarationUsage db scope moduleName declName
           _, _ -> ok "{ \"error\": \"module and decl query params required\" }"
       V2GetModuleSource ->
         case Object.lookup "module" query of
@@ -344,11 +360,11 @@ main = launchAff_ do
         let count = fromMaybe 50 (Object.lookup "count" query >>= Int.fromString)
             offset = fromMaybe 0 (Object.lookup "offset" query >>= Int.fromString)
             pkg = fromMaybe "" (Object.lookup "package" query)
-        in Snapshots.getCommitFiles db count offset pkg
+        in Snapshots.getCommitFiles db scope count offset pkg
       V2ModuleNumstat ->
         let count = fromMaybe 200 (Object.lookup "count" query >>= Int.fromString)
             pkg = fromMaybe "" (Object.lookup "package" query)
-        in Snapshots.getModuleNumstat db count pkg
+        in Snapshots.getModuleNumstat db scope count pkg
       V2GitBlame ->
         case Object.lookup "module" query of
           Just moduleName -> Unified.getModuleBlame db moduleName

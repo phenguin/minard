@@ -65,6 +65,7 @@ export const buildPackageWithModulesJson = (pkg, modules) => {
       name: m.name,
       path: m.path || null,
       loc: m.loc ? Number(m.loc) : null,
+      componentKind: m.component_kind || null,
       namespacePath: m.namespace_path || null,
       declarationCount: Number(m.declaration_count) || 0
     }))
@@ -81,6 +82,7 @@ export const buildModulesJson = (rows) => {
     name: row.module_name,
     path: row.path || null,
     loc: row.loc ? Number(row.loc) : null,
+    componentKind: row.component_kind || null,
     package: {
       id: Number(row.package_id),
       name: row.package_name,
@@ -100,6 +102,7 @@ export const buildModuleJson = (mod) => {
     path: mod.path || null,
     comments: mod.comments || null,
     loc: mod.loc ? Number(mod.loc) : null,
+    componentKind: mod.component_kind || null,
     package: {
       id: Number(mod.package_id),
       name: mod.package_name,
@@ -311,6 +314,7 @@ export const buildNamespaceWithChildrenJson = (ns, children, modules) => {
     modules: (modules || []).map(m => ({
       id: Number(m.id),
       name: m.name,
+      componentKind: m.component_kind || null,
       packageName: m.package_name,
       packageVersion: m.package_version,
       declarationCount: Number(m.declaration_count) || 0
@@ -329,6 +333,7 @@ export const buildSearchResultsJson = (rows) => {
     kind: row.kind,
     typeSignature: row.type_signature || null,
     moduleName: row.module_name,
+    componentKind: row.component_kind || null,
     packageName: row.package_name,
     packageVersion: row.package_version
   }));
@@ -347,6 +352,7 @@ export const buildSearchAllJson = (rows) => {
     kind: row.kind || null,
     typeSignature: row.type_signature || null,
     moduleName: row.module_name || null,
+    componentKind: row.component_kind || null,
     packageName: row.package_name,
     packageVersion: row.package_version
   }));

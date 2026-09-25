@@ -580,6 +580,7 @@ data Action
   -- Momentary keyboard peeks (hold key = show, release = revert)
   | OverlayPeekOn String                  -- Key pressed — activate overlay by key name
   | OverlayPeekOff                        -- Any overlay key released — revert to default
+  | ToggleCodeScope                       -- Switch production-only / all code (reloads the page)
   -- Incremental refresh (two-click confirmation)
   | ArmSync                               -- First click: show "Confirm?" + start timeout
   | ConfirmSync                           -- Second click: actually trigger sync

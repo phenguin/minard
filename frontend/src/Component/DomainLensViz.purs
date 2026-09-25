@@ -32,6 +32,7 @@ import Halogen.HTML as HH
 import Halogen.HTML.Events as HE
 import Halogen.HTML.Properties as HP
 
+import CE2.Component.NonProductionBadge as NonProductionBadge
 import CE2.Data.Loader as Loader
 
 type Input = Unit
@@ -470,6 +471,7 @@ callRow r =
     [ HH.span [ HP.style "color: #999; font-size: 10px;" ] [ HH.text r.moduleName ]
     , HH.span [ HP.style "color: #2C2C2C; font-weight: 600;" ] [ HH.text r.name ]
     , if r.n > 1 then HH.span [ HP.style "color: #b8860b; font-size: 10px;" ] [ HH.text $ "×" <> show r.n ] else HH.text ""
+    , NonProductionBadge.render r.componentKind
     ]
 
 renderTypePanel :: forall m. State -> H.ComponentHTML Action () m

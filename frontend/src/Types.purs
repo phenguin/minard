@@ -52,6 +52,7 @@ type SimNode = SimulationNode
   , topoY :: Number
   , topoLayer :: Int       -- Topological layer (0 = no dependencies)
   , source :: String       -- Package source: "workspace" | "registry" | "extra"
+  , nonProduction :: Boolean  -- Module of a test or benchmark component (always false for packages)
   )
 
 -- | Node type discriminator

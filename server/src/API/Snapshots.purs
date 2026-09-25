@@ -31,6 +31,7 @@ import HTTPurple (Response, ok', badRequest')
 import HTTPurple.Headers (ResponseHeaders, headers)
 
 import API.Projects (runLoaderSync)
+import API.Scope (CodeScope, moduleInScope)
 
 -- =============================================================================
 -- FFI Imports
@@ -243,19 +244,24 @@ listSnapshotDetails db = do
   """
   ok' jsonHeaders (buildSnapshotDetailsJson rows)
 
+-- | Module names of a package, limited to the code scope.
+packageModuleNames :: Database -> CodeScope -> String -> Aff (Array Foreign)
+packageModuleNames db scope pkg =
+  queryAllParams db ("""
+    SELECT m.name FROM modules m
+    JOIN package_versions pv ON m.package_version_id = pv.id
+    WHERE pv.name = ? AND """ <> moduleInScope scope "m" <> """
+    ORDER BY m.name
+  """) [unsafeToForeign pkg]
+
 -- =============================================================================
 -- GET /api/v2/git/commit-files?count=50&package=minard-frontend
 -- =============================================================================
 
-getCommitFiles :: Database -> Int -> Int -> String -> Aff Response
-getCommitFiles db count offset pkg = do
-  -- Get known module names for this package from the DB
-  rows <- queryAllParams db """
-    SELECT m.name FROM modules m
-    JOIN package_versions pv ON m.package_version_id = pv.id
-    WHERE pv.name = ?
-    ORDER BY m.name
-  """ [unsafeToForeign pkg]
+getCommitFiles :: Database -> CodeScope -> Int -> Int -> String -> Aff Response
+getCommitFiles db scope count offset pkg = do
+  -- Get known module names in the code scope for this package from the DB
+  rows <- packageModuleNames db scope pkg
   let moduleNames = map (\row -> getRowString row "name") rows
   repoPath <- defaultProjectRepoPath db
   json <- liftEffect $ runEffectFn4 getCommitFilesImpl repoPath count offset moduleNames
@@ -265,14 +271,9 @@ getCommitFiles db count offset pkg = do
 -- GET /api/v2/git/module-numstat?count=200&package=minard-frontend
 -- =============================================================================
 
-getModuleNumstat :: Database -> Int -> String -> Aff Response
-getModuleNumstat db count pkg = do
-  rows <- queryAllParams db """
-    SELECT m.name FROM modules m
-    JOIN package_versions pv ON m.package_version_id = pv.id
-    WHERE pv.name = ?
-    ORDER BY m.name
-  """ [unsafeToForeign pkg]
+getModuleNumstat :: Database -> CodeScope -> Int -> String -> Aff Response
+getModuleNumstat db scope count pkg = do
+  rows <- packageModuleNames db scope pkg
   let moduleNames = map (\row -> getRowString row "name") rows
   repoPath <- defaultProjectRepoPath db
   json <- liftEffect $ runEffectFn3 getModuleNumstatImpl repoPath count moduleNames

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::error::{LoaderError, Result};
+use crate::model::ComponentKind;
 
 #[derive(Debug, Deserialize)]
 pub struct PlanJson {
@@ -67,11 +68,13 @@ impl PlanUnit {
         }
     }
 
-    /// Component kind: "lib" | "exe" | "test" | "bench" | "flib" | "setup".
-    pub fn component_kind(&self) -> &str {
+    /// Component kind from the component name. A unit without a component
+    /// name is a library. `None` for a component that is not a code unit,
+    /// such as `setup`.
+    pub fn component_kind(&self) -> Option<ComponentKind> {
         match self.component_name.as_deref() {
-            None | Some("lib") => "lib",
-            Some(c) => c.split(':').next().unwrap_or("lib"),
+            None => Some(ComponentKind::Lib),
+            Some(c) => ComponentKind::from_cabal_prefix(c.split(':').next().unwrap_or(c)),
         }
     }
 }
@@ -90,11 +93,11 @@ impl PlanJson {
         self.install_plan.iter().map(|u| (u.id.as_str(), u)).collect()
     }
 
+    /// Local code units. Components without a code kind (`setup`) are skipped.
     pub fn local_units(&self) -> Vec<&PlanUnit> {
-        // Setup components (component_name "setup") aren't real code units.
         self.install_plan
             .iter()
-            .filter(|u| u.is_local() && u.component_name.as_deref() != Some("setup"))
+            .filter(|u| u.is_local() && u.component_kind().is_some())
             .collect()
     }
 
@@ -109,5 +112,73 @@ impl PlanJson {
         pkgs.sort_unstable();
         pkgs.dedup();
         pkgs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PLAN: &str = r#"{
+      "compiler-id": "ghc-9.12.4",
+      "install-plan": [
+        {"type": "configured", "id": "app-0.1-inplace", "pkg-name": "app",
+         "pkg-version": "0.1", "style": "local", "component-name": "lib"},
+        {"type": "configured", "id": "app-0.1-inplace-internal", "pkg-name": "app",
+         "pkg-version": "0.1", "style": "local", "component-name": "lib:internal"},
+        {"type": "configured", "id": "app-0.1-inplace-app", "pkg-name": "app",
+         "pkg-version": "0.1", "style": "local", "component-name": "exe:app"},
+        {"type": "configured", "id": "app-0.1-inplace-app-test", "pkg-name": "app",
+         "pkg-version": "0.1", "style": "local", "component-name": "test:app-test"},
+        {"type": "configured", "id": "app-0.1-inplace-app-bench", "pkg-name": "app",
+         "pkg-version": "0.1", "style": "local", "component-name": "bench:app-bench"},
+        {"type": "configured", "id": "app-0.1-inplace-setup", "pkg-name": "app",
+         "pkg-version": "0.1", "style": "local", "component-name": "setup"},
+        {"type": "pre-existing", "id": "base-4.21", "pkg-name": "base",
+         "pkg-version": "4.21"}
+      ]
+    }"#;
+
+    fn plan() -> PlanJson {
+        serde_json::from_str(PLAN).unwrap()
+    }
+
+    #[test]
+    fn component_kind_follows_the_component_name_prefix() {
+        let plan = plan();
+        let kinds: Vec<(&str, Option<ComponentKind>)> = plan
+            .install_plan
+            .iter()
+            .map(|u| (u.id.as_str(), u.component_kind()))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("app-0.1-inplace", Some(ComponentKind::Lib)),
+                ("app-0.1-inplace-internal", Some(ComponentKind::Lib)),
+                ("app-0.1-inplace-app", Some(ComponentKind::Exe)),
+                ("app-0.1-inplace-app-test", Some(ComponentKind::Test)),
+                ("app-0.1-inplace-app-bench", Some(ComponentKind::Bench)),
+                ("app-0.1-inplace-setup", None),
+                // A pre-existing unit has no component name: a library.
+                ("base-4.21", Some(ComponentKind::Lib)),
+            ]
+        );
+    }
+
+    #[test]
+    fn local_units_skip_setup_and_external_units() {
+        let plan = plan();
+        let ids: Vec<&str> = plan.local_units().iter().map(|u| u.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "app-0.1-inplace",
+                "app-0.1-inplace-internal",
+                "app-0.1-inplace-app",
+                "app-0.1-inplace-app-test",
+                "app-0.1-inplace-app-bench",
+            ]
+        );
     }
 }

@@ -102,6 +102,7 @@ type PackedModuleCircle =
   , r :: Number
   , packageName :: String        -- Parent package (for callbacks)
   , packageColor :: String       -- Inherit package color
+  , nonProduction :: Boolean     -- Test or benchmark module (drawn hollow)
   , imports :: Array String      -- Module names this imports (within same package)
   , importedBy :: Array String   -- Module names that import this (within same package)
   }
@@ -352,6 +353,7 @@ preparePackedNodes config packageNodes modulesByPackage =
         , r: c.r
         , packageName: pkg.name
         , packageColor: color
+        , nonProduction: m.nonProduction
         , imports: fromMaybe [] $ Map.lookup m.name config.moduleImports
         , importedBy: fromMaybe [] $ Map.lookup m.name config.moduleImportedBy
         }
@@ -428,6 +430,7 @@ preparePackedNodesAtPositions config packageNodes modulesByPackage positionMap =
         , r: c.r
         , packageName: pkg.name
         , packageColor: color
+        , nonProduction: m.nonProduction
         , imports: fromMaybe [] $ Map.lookup m.name config.moduleImports
         , importedBy: fromMaybe [] $ Map.lookup m.name config.moduleImportedBy
         }
@@ -639,9 +642,11 @@ moduleCircleHATS callbacks node mod =
           , thunkedNum "cy" mod.y
           , thunkedNum "r" mod.r
           , thunkedStr "fill" mod.packageColor
-          , staticStr "fill-opacity" "0.7"
-          , staticStr "stroke" "white"
-          , staticStr "stroke-width" "0.5"
+          -- Test and benchmark modules: faint fill, dashed outline
+          , thunkedStr "fill-opacity" (if mod.nonProduction then "0.15" else "0.7")
+          , thunkedStr "stroke" (if mod.nonProduction then mod.packageColor else "white")
+          , thunkedStr "stroke-width" (if mod.nonProduction then "1" else "0.5")
+          , thunkedStr "stroke-dasharray" (if mod.nonProduction then "2,2" else "none")
           , staticStr "pointer-events" "all"
           ]
           []

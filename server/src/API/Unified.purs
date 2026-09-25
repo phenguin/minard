@@ -69,6 +69,7 @@ import Effect.Aff (Aff)
 import Effect.Class (liftEffect)
 import Data.Function.Uncurried (Fn2, Fn3, runFn2, runFn3)
 import Foreign (Foreign, unsafeToForeign)
+import API.Scope (CodeScope(..), moduleInScope)
 import HTTPurple (Response, ok', notFound)
 import HTTPurple.Headers (ResponseHeaders, headers)
 
@@ -107,9 +108,11 @@ foreign import buildStatsJson :: Array Foreign -> String
 -- | List all package versions with module counts, LOC, and dependencies
 -- | Scoped to a project via ?project=<id> and optionally to a snapshot via ?snapshot=<id>.
 -- | Defaults to first project and latest snapshot when unspecified.
-listPackages :: Database -> Maybe Int -> Maybe Int -> Aff Response
-listPackages db mProject mSnapshot = do
-  rows <- queryAllParams db """
+-- | Counts cover only modules in the code scope; a package whose modules are
+-- | all out of scope is omitted.
+listPackages :: Database -> CodeScope -> Maybe Int -> Maybe Int -> Aff Response
+listPackages db scope mProject mSnapshot = do
+  rows <- queryAllParams db ("""
     WITH target AS (
       SELECT COALESCE(?, (SELECT MIN(id) FROM projects)) as project_id
     ),
@@ -131,7 +134,8 @@ listPackages db mProject mSnapshot = do
       pv.bundle_module,
       COUNT(DISTINCT m.id) as module_count,
       COUNT(DISTINCT d.id) as declaration_count,
-      (SELECT COALESCE(SUM(m2.loc), 0) FROM modules m2 WHERE m2.package_version_id = pv.id) as total_loc,
+      (SELECT COALESCE(SUM(m2.loc), 0) FROM modules m2
+       WHERE m2.package_version_id = pv.id AND """ <> moduleInScope scope "m2" <> """) as total_loc,
       (SELECT STRING_AGG(pd.dependency_name, ',')
        FROM package_dependencies pd
        WHERE pd.dependent_id = pv.id) as depends,
@@ -139,7 +143,7 @@ listPackages db mProject mSnapshot = do
        WHERE sp.package_version_id = pv.id
        AND sp.snapshot_id = (SELECT snapshot_id FROM target_snapshot)) as topo_layer
     FROM package_versions pv
-    LEFT JOIN modules m ON m.package_version_id = pv.id
+    LEFT JOIN modules m ON m.package_version_id = pv.id AND """ <> moduleInScope scope "m" <> """
     LEFT JOIN declarations d ON d.module_id = m.id
     WHERE EXISTS (
       SELECT 1 FROM snapshot_packages sp
@@ -147,8 +151,10 @@ listPackages db mProject mSnapshot = do
       AND sp.snapshot_id = (SELECT snapshot_id FROM target_snapshot)
     )
     GROUP BY pv.id, pv.name, pv.version, pv.description, pv.license, pv.repository, pv.source, pv.bundle_module
+    HAVING COUNT(DISTINCT m.id) > 0
+      OR NOT EXISTS (SELECT 1 FROM modules m3 WHERE m3.package_version_id = pv.id)
     ORDER BY pv.source DESC, pv.name, pv.version
-  """ [unsafeToForeign (toNullable mProject), unsafeToForeign (toNullable mSnapshot)]
+  """) [unsafeToForeign (toNullable mProject), unsafeToForeign (toNullable mSnapshot)]
   let json = buildPackagesJson rows
   ok' jsonHeaders json
 
@@ -202,9 +208,9 @@ listUnusedPackages db mProject = do
 -- GET /api/v2/packages/:id
 -- =============================================================================
 
--- | Get a package with its modules
-getPackage :: Database -> Int -> Aff Response
-getPackage db packageId = do
+-- | Get a package with its modules in the code scope
+getPackage :: Database -> CodeScope -> Int -> Aff Response
+getPackage db scope packageId = do
   -- Get package info with dependencies
   pkgRows <- queryAllParams db """
     SELECT
@@ -226,21 +232,22 @@ getPackage db packageId = do
     Nothing -> notFound
     Just pkg -> do
       -- Get modules for this package
-      modules <- queryAllParams db """
+      modules <- queryAllParams db ("""
         SELECT
           m.id,
           m.name,
           m.path,
           m.loc,
+          m.component_kind,
           ns.path as namespace_path,
           COUNT(d.id) as declaration_count
         FROM modules m
         LEFT JOIN module_namespaces ns ON m.namespace_id = ns.id
         LEFT JOIN declarations d ON d.module_id = m.id
-        WHERE m.package_version_id = ?
-        GROUP BY m.id, m.name, m.path, m.loc, ns.path
+        WHERE m.package_version_id = ? AND """ <> moduleInScope scope "m" <> """
+        GROUP BY m.id, m.name, m.path, m.loc, m.component_kind, ns.path
         ORDER BY m.name
-      """ [unsafeToForeign packageId]
+      """) [unsafeToForeign packageId]
 
       let json = runFn2 buildPackageWithModulesJson pkg modules
       ok' jsonHeaders json
@@ -251,10 +258,10 @@ foreign import buildPackageWithModulesJson :: Fn2 Foreign (Array Foreign) String
 -- GET /api/v2/modules
 -- =============================================================================
 
--- | List modules with package info, scoped to a project and snapshot
-listModules :: Database -> Maybe Int -> Maybe Int -> Aff Response
-listModules db mProject mSnapshot = do
-  rows <- queryAllParams db """
+-- | List modules with package info, scoped to a project, snapshot, and code scope
+listModules :: Database -> CodeScope -> Maybe Int -> Maybe Int -> Aff Response
+listModules db scope mProject mSnapshot = do
+  rows <- queryAllParams db ("""
     WITH target AS (
       SELECT COALESCE(?, (SELECT MIN(id) FROM projects)) as project_id
     ),
@@ -270,6 +277,7 @@ listModules db mProject mSnapshot = do
       m.name as module_name,
       m.path,
       m.loc,
+      m.component_kind,
       pv.id as package_id,
       pv.name as package_name,
       pv.version as package_version,
@@ -285,9 +293,10 @@ listModules db mProject mSnapshot = do
       WHERE sp.package_version_id = pv.id
       AND sp.snapshot_id = (SELECT snapshot_id FROM target_snapshot)
     )
-    GROUP BY m.id, m.name, m.path, m.loc, pv.id, pv.name, pv.version, pv.source, ns.path
+    AND """ <> moduleInScope scope "m" <> """
+    GROUP BY m.id, m.name, m.path, m.loc, m.component_kind, pv.id, pv.name, pv.version, pv.source, ns.path
     ORDER BY pv.source DESC, m.name
-  """ [unsafeToForeign (toNullable mProject), unsafeToForeign (toNullable mSnapshot)]
+  """) [unsafeToForeign (toNullable mProject), unsafeToForeign (toNullable mSnapshot)]
   let json = buildModulesJson rows
   ok' jsonHeaders json
 
@@ -307,6 +316,7 @@ getModule db moduleId = do
       m.path,
       m.comments,
       m.loc,
+      m.component_kind,
       pv.id as package_id,
       pv.name as package_name,
       pv.version as package_version,
@@ -471,10 +481,21 @@ foreign import buildReexportsJson :: Array Foreign -> String
 -- GET /api/v2/namespaces
 -- =============================================================================
 
+-- | SQL predicate: the namespace under `alias` holds, directly or below it,
+-- | a module in the code scope. Always true for all code, so namespaces
+-- | without modules keep their place in the full tree.
+namespaceInScope :: CodeScope -> String -> String
+namespaceInScope scope alias = case scope of
+  AllCode -> "TRUE"
+  ProductionCode ->
+    "EXISTS (SELECT 1 FROM modules sm JOIN module_namespaces sns ON sm.namespace_id = sns.id"
+      <> " WHERE (sns.path = " <> alias <> ".path OR sns.path LIKE " <> alias <> ".path || '.%')"
+      <> " AND " <> moduleInScope scope "sm" <> ")"
+
 -- | List top-level namespaces with stats
-listNamespaces :: Database -> Aff Response
-listNamespaces db = do
-  rows <- queryAll db """
+listNamespaces :: Database -> CodeScope -> Aff Response
+listNamespaces db scope = do
+  rows <- queryAll db ("""
     SELECT
       ns.id,
       ns.path,
@@ -485,12 +506,12 @@ listNamespaces db = do
       COUNT(DISTINCT m.id) as module_count,
       COUNT(DISTINCT pv.id) as package_count
     FROM module_namespaces ns
-    LEFT JOIN modules m ON m.namespace_id = ns.id
+    LEFT JOIN modules m ON m.namespace_id = ns.id AND """ <> moduleInScope scope "m" <> """
     LEFT JOIN package_versions pv ON m.package_version_id = pv.id
-    WHERE ns.depth <= 1
+    WHERE ns.depth <= 1 AND """ <> namespaceInScope scope "ns" <> """
     GROUP BY ns.id, ns.path, ns.segment, ns.depth, ns.parent_id, ns.is_leaf
     ORDER BY ns.path
-  """
+  """)
   let json = buildNamespacesJson rows
   ok' jsonHeaders json
 
@@ -501,9 +522,9 @@ foreign import buildNamespacesJson :: Array Foreign -> String
 -- =============================================================================
 
 -- | Full namespace tree with module counts and total LOC (no depth filter)
-getNamespaceTree :: Database -> Aff Response
-getNamespaceTree db = do
-  rows <- queryAll db """
+getNamespaceTree :: Database -> CodeScope -> Aff Response
+getNamespaceTree db scope = do
+  rows <- queryAll db ("""
     SELECT
       ns.id,
       ns.path,
@@ -514,10 +535,11 @@ getNamespaceTree db = do
       COUNT(DISTINCT m.id) as module_count,
       COALESCE(SUM(m.loc), 0) as total_loc
     FROM module_namespaces ns
-    LEFT JOIN modules m ON m.namespace_id = ns.id
+    LEFT JOIN modules m ON m.namespace_id = ns.id AND """ <> moduleInScope scope "m" <> """
+    WHERE """ <> namespaceInScope scope "ns" <> """
     GROUP BY ns.id, ns.path, ns.segment, ns.depth, ns.parent_id, ns.is_leaf
     ORDER BY ns.path
-  """
+  """)
   let json = buildNamespaceTreeJson rows
   ok' jsonHeaders json
 
@@ -528,8 +550,8 @@ foreign import buildNamespaceTreeJson :: Array Foreign -> String
 -- =============================================================================
 
 -- | Get a namespace with children and modules
-getNamespace :: Database -> String -> Aff Response
-getNamespace db nsPath = do
+getNamespace :: Database -> CodeScope -> String -> Aff Response
+getNamespace db scope nsPath = do
   -- Get namespace info
   nsRows <- queryAllParams db """
     SELECT id, path, segment, depth, parent_id, is_leaf
@@ -541,7 +563,7 @@ getNamespace db nsPath = do
     Nothing -> notFound
     Just ns -> do
       -- Get child namespaces
-      children <- queryAllParams db """
+      children <- queryAllParams db ("""
         SELECT
           ns.id,
           ns.path,
@@ -550,17 +572,19 @@ getNamespace db nsPath = do
           ns.is_leaf,
           COUNT(DISTINCT m.id) as module_count
         FROM module_namespaces ns
-        LEFT JOIN modules m ON m.namespace_id = ns.id
+        LEFT JOIN modules m ON m.namespace_id = ns.id AND """ <> moduleInScope scope "m" <> """
         WHERE ns.parent_id = (SELECT id FROM module_namespaces WHERE path = ?)
+          AND """ <> namespaceInScope scope "ns" <> """
         GROUP BY ns.id, ns.path, ns.segment, ns.depth, ns.is_leaf
         ORDER BY ns.segment
-      """ [unsafeToForeign nsPath]
+      """) [unsafeToForeign nsPath]
 
       -- Get modules at this namespace
-      modules <- queryAllParams db """
+      modules <- queryAllParams db ("""
         SELECT
           m.id,
           m.name,
+          m.component_kind,
           pv.name as package_name,
           pv.version as package_version,
           COUNT(d.id) as declaration_count
@@ -568,10 +592,10 @@ getNamespace db nsPath = do
         JOIN package_versions pv ON m.package_version_id = pv.id
         JOIN module_namespaces ns ON m.namespace_id = ns.id
         LEFT JOIN declarations d ON d.module_id = m.id
-        WHERE ns.path = ?
-        GROUP BY m.id, m.name, pv.name, pv.version
+        WHERE ns.path = ? AND """ <> moduleInScope scope "m" <> """
+        GROUP BY m.id, m.name, m.component_kind, pv.name, pv.version
         ORDER BY m.name
-      """ [unsafeToForeign nsPath]
+      """) [unsafeToForeign nsPath]
 
       let json = runFn3 buildNamespaceWithChildrenJson ns children modules
       ok' jsonHeaders json
@@ -583,27 +607,29 @@ foreign import buildNamespaceWithChildrenJson :: Fn3 Foreign (Array Foreign) (Ar
 -- =============================================================================
 
 -- | Search declarations by name or type signature
-searchDeclarations :: Database -> String -> Aff Response
-searchDeclarations db query = do
+searchDeclarations :: Database -> CodeScope -> String -> Aff Response
+searchDeclarations db scope query = do
   let searchPattern = "%" <> query <> "%"
-  rows <- queryAllParams db """
+  rows <- queryAllParams db ("""
     SELECT
       d.id,
       d.name,
       d.kind,
       d.type_signature,
       m.name as module_name,
+      m.component_kind,
       pv.name as package_name,
       pv.version as package_version
     FROM declarations d
     JOIN modules m ON d.module_id = m.id
     JOIN package_versions pv ON m.package_version_id = pv.id
-    WHERE d.name LIKE ? OR d.type_signature LIKE ?
+    WHERE (d.name LIKE ? OR d.type_signature LIKE ?)
+      AND """ <> moduleInScope scope "m" <> """
     ORDER BY
       CASE WHEN d.name LIKE ? THEN 0 ELSE 1 END,
       d.name
     LIMIT 100
-  """ [unsafeToForeign searchPattern, unsafeToForeign searchPattern, unsafeToForeign searchPattern]
+  """) [unsafeToForeign searchPattern, unsafeToForeign searchPattern, unsafeToForeign searchPattern]
   let json = buildSearchResultsJson rows
   ok' jsonHeaders json
 
@@ -615,96 +641,109 @@ foreign import buildSearchResultsJson :: Array Foreign -> String
 
 -- | Combined search across declarations, modules, and packages
 -- | Supports prefix sugar: class:, module:, package:, type:
-searchAll :: Database -> String -> Aff Response
-searchAll db rawQuery = do
+-- | Declaration and module hits are limited to the code scope.
+searchAll :: Database -> CodeScope -> String -> Aff Response
+searchAll db scope rawQuery = do
   let { filter, term } = parseSearchPrefix rawQuery
       searchPattern = "%" <> term <> "%"
       prefixPattern = term <> "%"
   rows <- case filter of
     FilterPackage ->
-      queryAllParams db """
+      queryAllParams db ("""
         SELECT 'package' as entity_type, pv.id, pv.name, NULL as kind, NULL as type_signature,
-               NULL as module_name, pv.name as package_name, pv.version as package_version
+               NULL as module_name, pv.name as package_name, pv.version as package_version,
+               NULL as component_kind
         FROM package_versions pv
         WHERE EXISTS (SELECT 1 FROM snapshot_packages sp WHERE sp.package_version_id = pv.id AND sp.snapshot_id IN (SELECT MAX(id) FROM snapshots GROUP BY project_id))
           AND pv.name LIKE ?
         ORDER BY CASE WHEN pv.name LIKE ? THEN 0 ELSE 1 END, pv.name
         LIMIT 12
-      """ [unsafeToForeign searchPattern, unsafeToForeign prefixPattern]
+      """) [unsafeToForeign searchPattern, unsafeToForeign prefixPattern]
 
     FilterModule ->
-      queryAllParams db """
+      queryAllParams db ("""
         SELECT 'module' as entity_type, m.id, m.name, NULL as kind, NULL as type_signature,
-               m.name as module_name, pv.name as package_name, pv.version as package_version
+               m.name as module_name, pv.name as package_name, pv.version as package_version,
+               m.component_kind
         FROM modules m
         JOIN package_versions pv ON m.package_version_id = pv.id
         WHERE m.name LIKE ?
           AND EXISTS (SELECT 1 FROM snapshot_packages sp2 WHERE sp2.package_version_id = pv.id AND sp2.snapshot_id IN (SELECT MAX(id) FROM snapshots GROUP BY project_id))
+          AND """ <> moduleInScope scope "m" <> """
         ORDER BY CASE WHEN m.name LIKE ? THEN 0 ELSE 1 END, m.name
         LIMIT 12
-      """ [unsafeToForeign searchPattern, unsafeToForeign prefixPattern]
+      """) [unsafeToForeign searchPattern, unsafeToForeign prefixPattern]
 
     FilterClass ->
-      queryAllParams db """
+      queryAllParams db ("""
         SELECT 'declaration' as entity_type, d.id, d.name, d.kind, d.type_signature,
-               m.name as module_name, pv.name as package_name, pv.version as package_version
+               m.name as module_name, pv.name as package_name, pv.version as package_version,
+               m.component_kind
         FROM declarations d
         JOIN modules m ON d.module_id = m.id
         JOIN package_versions pv ON m.package_version_id = pv.id
         WHERE d.kind = 'type_class' AND d.name LIKE ?
           AND EXISTS (SELECT 1 FROM snapshot_packages sp2 WHERE sp2.package_version_id = pv.id AND sp2.snapshot_id IN (SELECT MAX(id) FROM snapshots GROUP BY project_id))
+          AND """ <> moduleInScope scope "m" <> """
         ORDER BY CASE WHEN d.name LIKE ? THEN 0 ELSE 1 END, d.name
         LIMIT 12
-      """ [unsafeToForeign searchPattern, unsafeToForeign prefixPattern]
+      """) [unsafeToForeign searchPattern, unsafeToForeign prefixPattern]
 
     FilterType ->
-      queryAllParams db """
+      queryAllParams db ("""
         SELECT 'declaration' as entity_type, d.id, d.name, d.kind, d.type_signature,
-               m.name as module_name, pv.name as package_name, pv.version as package_version
+               m.name as module_name, pv.name as package_name, pv.version as package_version,
+               m.component_kind
         FROM declarations d
         JOIN modules m ON d.module_id = m.id
         JOIN package_versions pv ON m.package_version_id = pv.id
         WHERE d.type_signature LIKE ?
           AND EXISTS (SELECT 1 FROM snapshot_packages sp2 WHERE sp2.package_version_id = pv.id AND sp2.snapshot_id IN (SELECT MAX(id) FROM snapshots GROUP BY project_id))
+          AND """ <> moduleInScope scope "m" <> """
         ORDER BY d.name
         LIMIT 12
-      """ [unsafeToForeign searchPattern]
+      """) [unsafeToForeign searchPattern]
 
     FilterNone ->
-      queryAllParams db """
+      queryAllParams db ("""
         SELECT * FROM (
           SELECT 'declaration' as entity_type, d.id, d.name, d.kind, d.type_signature,
-                 m.name as module_name, pv.name as package_name, pv.version as package_version
+                 m.name as module_name, pv.name as package_name, pv.version as package_version,
+                 m.component_kind
           FROM declarations d
           JOIN modules m ON d.module_id = m.id
           JOIN package_versions pv ON m.package_version_id = pv.id
           WHERE (d.name LIKE ? OR d.type_signature LIKE ?)
             AND EXISTS (SELECT 1 FROM snapshot_packages sp2 WHERE sp2.package_version_id = pv.id AND sp2.snapshot_id IN (SELECT MAX(id) FROM snapshots GROUP BY project_id))
+            AND """ <> moduleInScope scope "m" <> """
           ORDER BY CASE WHEN d.name LIKE ? THEN 0 ELSE 1 END, d.name
           LIMIT 6
         )
         UNION ALL
         SELECT * FROM (
           SELECT 'module' as entity_type, m.id, m.name, NULL as kind, NULL as type_signature,
-                 m.name as module_name, pv.name as package_name, pv.version as package_version
+                 m.name as module_name, pv.name as package_name, pv.version as package_version,
+                 m.component_kind
           FROM modules m
           JOIN package_versions pv ON m.package_version_id = pv.id
           WHERE m.name LIKE ?
             AND EXISTS (SELECT 1 FROM snapshot_packages sp2 WHERE sp2.package_version_id = pv.id AND sp2.snapshot_id IN (SELECT MAX(id) FROM snapshots GROUP BY project_id))
+            AND """ <> moduleInScope scope "m" <> """
           ORDER BY CASE WHEN m.name LIKE ? THEN 0 ELSE 1 END, m.name
           LIMIT 3
         )
         UNION ALL
         SELECT * FROM (
           SELECT 'package' as entity_type, pv.id, pv.name, NULL as kind, NULL as type_signature,
-                 NULL as module_name, pv.name as package_name, pv.version as package_version
+                 NULL as module_name, pv.name as package_name, pv.version as package_version,
+                 NULL as component_kind
           FROM package_versions pv
           WHERE EXISTS (SELECT 1 FROM snapshot_packages sp WHERE sp.package_version_id = pv.id AND sp.snapshot_id IN (SELECT MAX(id) FROM snapshots GROUP BY project_id))
             AND pv.name LIKE ?
           ORDER BY CASE WHEN pv.name LIKE ? THEN 0 ELSE 1 END, pv.name
           LIMIT 3
         )
-      """ [ unsafeToForeign searchPattern, unsafeToForeign searchPattern, unsafeToForeign prefixPattern
+      """) [ unsafeToForeign searchPattern, unsafeToForeign searchPattern, unsafeToForeign prefixPattern
           , unsafeToForeign searchPattern, unsafeToForeign prefixPattern
           , unsafeToForeign searchPattern, unsafeToForeign prefixPattern
           ]
@@ -731,16 +770,17 @@ parseSearchPrefix q =
 -- GET /api/v2/all-imports
 -- =============================================================================
 
--- | Get all module imports (for building dependency graph)
+-- | Get all module imports (for building dependency graph).
+-- | Only importing modules in the code scope are listed.
 -- | Returns: { imports: [{ moduleId, moduleName, imports: [importedModuleName] }] }
-getAllImports :: Database -> Maybe Int -> Maybe Int -> Aff Response
-getAllImports db mProject mSnapshot = do
+getAllImports :: Database -> CodeScope -> Maybe Int -> Maybe Int -> Aff Response
+getAllImports db scope mProject mSnapshot = do
   -- Deduplicate modules: when a package exists as both local and registry,
   -- prefer the local version (it has current source). Then deduplicate by
   -- module name, keeping the entry with the most imports.
   -- Note: exclude packages with 0 modules (e.g. git-sourced stubs from
   -- alternative backends) to prevent them shadowing real registry packages.
-  rows <- queryAllParams db """
+  rows <- queryAllParams db ("""
     WITH target AS (
       SELECT COALESCE(?, (SELECT MIN(id) FROM projects)) as project_id
     ),
@@ -769,6 +809,7 @@ getAllImports db mProject mSnapshot = do
              ARG_MAX(m.id, (SELECT COUNT(*) FROM module_imports mi2 WHERE mi2.module_id = m.id)) as module_id
       FROM modules m
       WHERE m.package_version_id IN (SELECT id FROM active_packages WHERE rn = 1)
+        AND """ <> moduleInScope scope "m" <> """
       GROUP BY m.name
     )
     SELECT bm.module_id, bm.module_name,
@@ -777,7 +818,7 @@ getAllImports db mProject mSnapshot = do
     LEFT JOIN module_imports mi ON mi.module_id = bm.module_id
     LEFT JOIN modules m2 ON m2.id = mi.imported_module_id
     ORDER BY bm.module_name, imported_module
-  """ [unsafeToForeign (toNullable mProject), unsafeToForeign (toNullable mSnapshot)]
+  """) [unsafeToForeign (toNullable mProject), unsafeToForeign (toNullable mSnapshot)]
   let json = buildAllImportsJson rows
   ok' jsonHeaders json
 
@@ -787,13 +828,14 @@ foreign import buildAllImportsJson :: Array Foreign -> String
 -- GET /api/v2/all-calls
 -- =============================================================================
 
--- | Get all function calls (for building declaration dependency graph)
+-- | Get all function calls (for building declaration dependency graph).
+-- | Only calls made from modules in the code scope are listed.
 -- | Returns: { calls: [{ moduleId, moduleName, calls: [{ callerName, calleeModule, calleeName }] }] }
-getAllCalls :: Database -> Maybe Int -> Maybe Int -> Aff Response
-getAllCalls db mProject mSnapshot = do
+getAllCalls :: Database -> CodeScope -> Maybe Int -> Maybe Int -> Aff Response
+getAllCalls db scope mProject mSnapshot = do
   -- Deduplicate modules (same as getAllImports: prefer local over registry,
   -- exclude 0-module packages to prevent git stubs shadowing registry)
-  rows <- queryAllParams db """
+  rows <- queryAllParams db ("""
     WITH target AS (
       SELECT COALESCE(?, (SELECT MIN(id) FROM projects)) as project_id
     ),
@@ -822,6 +864,7 @@ getAllCalls db mProject mSnapshot = do
              ARG_MAX(m.id, (SELECT COUNT(*) FROM function_calls fc2 WHERE fc2.caller_module_id = m.id)) as module_id
       FROM modules m
       WHERE m.package_version_id IN (SELECT id FROM active_packages WHERE rn = 1)
+        AND """ <> moduleInScope scope "m" <> """
       GROUP BY m.name
     )
     SELECT bm.module_id, bm.module_name, fc.caller_name, fc.callee_module, fc.callee_name,
@@ -829,7 +872,7 @@ getAllCalls db mProject mSnapshot = do
     FROM best_modules bm
     LEFT JOIN function_calls fc ON fc.caller_module_id = bm.module_id
     ORDER BY bm.module_name, fc.caller_name, fc.callee_module, fc.callee_name
-  """ [unsafeToForeign (toNullable mProject), unsafeToForeign (toNullable mSnapshot)]
+  """) [unsafeToForeign (toNullable mProject), unsafeToForeign (toNullable mSnapshot)]
   let json = buildAllCallsJson rows
   ok' jsonHeaders json
 
@@ -841,9 +884,9 @@ foreign import buildAllCallsJson :: Array Foreign -> String
 
 -- | Get declaration counts grouped by kind for all modules
 -- | Returns: { stats: [{ moduleId, kinds: { value: N, data: N, ... }, total: N }] }
-getModuleDeclarationStats :: Database -> Aff Response
-getModuleDeclarationStats db = do
-  rows <- queryAll db """
+getModuleDeclarationStats :: Database -> CodeScope -> Aff Response
+getModuleDeclarationStats db scope = do
+  rows <- queryAll db ("""
     SELECT
       m.id as module_id,
       d.kind,
@@ -852,9 +895,10 @@ getModuleDeclarationStats db = do
     JOIN package_versions pv ON m.package_version_id = pv.id
     JOIN declarations d ON d.module_id = m.id
     WHERE EXISTS (SELECT 1 FROM snapshot_packages sp WHERE sp.package_version_id = pv.id AND sp.snapshot_id IN (SELECT MAX(id) FROM snapshots GROUP BY project_id))
+      AND """ <> moduleInScope scope "m" <> """
     GROUP BY m.id, d.kind
     ORDER BY m.id, d.kind
-  """
+  """)
   let json = buildModuleDeclarationStatsJson rows
   ok' jsonHeaders json
 
@@ -873,9 +917,9 @@ foreign import buildModuleDeclarationStatsJson :: Array Foreign -> String
 -- |   - crossModuleCalls (external coupling load)
 -- |   - maxFanIn (most-depended-on declaration's inbound count)
 -- | Higher = more structurally interesting (potentially harder to refactor)
-getModuleStructuralComplexity :: Database -> Aff Response
-getModuleStructuralComplexity db = do
-  rows <- queryAll db """
+getModuleStructuralComplexity :: Database -> CodeScope -> Aff Response
+getModuleStructuralComplexity db scope = do
+  rows <- queryAll db ("""
     WITH best_versions AS (
       SELECT pv.id as pv_id
       FROM package_versions pv
@@ -887,6 +931,7 @@ getModuleStructuralComplexity db = do
       FROM modules m
       JOIN best_versions bv ON m.package_version_id = bv.pv_id
       JOIN declarations d ON d.module_id = m.id
+      WHERE """ <> moduleInScope scope "m" <> """
       GROUP BY m.id, m.name
     ),
     module_internal_calls AS (
@@ -935,7 +980,7 @@ getModuleStructuralComplexity db = do
     LEFT JOIN module_max_fan mmf ON mmf.module_id = mdc.module_id
     WHERE mdc.decl_count > 0
     ORDER BY coupling_score DESC
-  """
+  """)
   let json = buildModuleStructuralComplexityJson rows
   ok' jsonHeaders json
 
@@ -947,8 +992,8 @@ foreign import buildModuleStructuralComplexityJson :: Array Foreign -> String
 
 -- | Get polyglot summary for sunburst visualization
 -- | Returns hierarchical data: backends -> projects -> packages
-getPolyglotSummary :: Database -> Aff Response
-getPolyglotSummary db = do
+getPolyglotSummary :: Database -> CodeScope -> Aff Response
+getPolyglotSummary db scope = do
   -- Get all projects with their backends
   projects <- queryAll db """
     SELECT
@@ -970,7 +1015,7 @@ getPolyglotSummary db = do
   """
 
   -- Get packages per project for hierarchy
-  packages <- queryAll db """
+  packages <- queryAll db ("""
     SELECT DISTINCT
       p.id as project_id,
       pv.id as package_id,
@@ -983,14 +1028,16 @@ getPolyglotSummary db = do
       COALESCE(pv.loc_ffi_lua, 0) as ffi_lua_loc,
       COALESCE(pv.loc_ffi_rust, 0) as ffi_rust_loc,
       COALESCE(pv.ffi_file_count, 0) as ffi_file_count,
-      (SELECT COALESCE(SUM(m.loc), 0) FROM modules m WHERE m.package_version_id = pv.id) as total_loc,
-      (SELECT COUNT(*) FROM modules m WHERE m.package_version_id = pv.id) as module_count
+      (SELECT COALESCE(SUM(m.loc), 0) FROM modules m
+       WHERE m.package_version_id = pv.id AND """ <> moduleInScope scope "m" <> """) as total_loc,
+      (SELECT COUNT(*) FROM modules m
+       WHERE m.package_version_id = pv.id AND """ <> moduleInScope scope "m" <> """) as module_count
     FROM projects p
     JOIN snapshots s ON s.project_id = p.id
     JOIN snapshot_packages sp ON sp.snapshot_id = s.id
     JOIN package_versions pv ON pv.id = sp.package_version_id
     ORDER BY p.id, pv.name
-  """
+  """)
 
   let json = runFn2 buildPolyglotSummaryJson projects packages
   ok' jsonHeaders json
@@ -1003,12 +1050,12 @@ foreign import buildPolyglotSummaryJson :: Fn2 (Array Foreign) (Array Foreign) S
 
 -- | Get all type classes with their method and instance counts
 -- | Returns: { typeClasses: [{ id, name, moduleName, packageName, methodCount, instanceCount }], count: N }
-getTypeClassStats :: Database -> Aff Response
-getTypeClassStats db = do
+getTypeClassStats :: Database -> CodeScope -> Aff Response
+getTypeClassStats db scope = do
   -- Get unique type classes (deduplicated by module path + class name)
   -- Note: workspace packages are duplicated across snapshots, so we pick one
   -- instance per unique (module_name, class_name) combination
-  rows <- queryAll db """
+  rows <- queryAll db ("""
     WITH unique_classes AS (
       SELECT
         MIN(d.id) as id,
@@ -1018,7 +1065,7 @@ getTypeClassStats db = do
       FROM declarations d
       JOIN modules m ON d.module_id = m.id
       JOIN package_versions pv ON m.package_version_id = pv.id
-      WHERE d.kind = 'type_class'
+      WHERE d.kind = 'type_class' AND """ <> moduleInScope scope "m" <> """
       GROUP BY m.name, d.name
     ),
     method_counts AS (
@@ -1044,7 +1091,7 @@ getTypeClassStats db = do
     LEFT JOIN method_counts mc ON mc.id = uc.id
     LEFT JOIN instance_counts ic ON ic.class_name = uc.name
     ORDER BY instance_count DESC, method_count DESC, uc.name
-  """
+  """)
   let json = buildTypeClassStatsJson rows
   ok' jsonHeaders json
 
@@ -1054,9 +1101,10 @@ foreign import buildTypeClassStatsJson :: Array Foreign -> String
 -- GET /api/v2/declaration-usage?module=&decl=
 -- =============================================================================
 
--- | Get cross-module usage for a declaration (callers + callees, transitive to depth 3)
-getDeclarationUsage :: Database -> String -> String -> Aff Response
-getDeclarationUsage db moduleName declName = do
+-- | Get cross-module usage for a declaration (callers + callees, transitive to depth 3).
+-- | Callers are limited to modules in the code scope.
+getDeclarationUsage :: Database -> CodeScope -> String -> String -> Aff Response
+getDeclarationUsage db scope moduleName declName = do
   -- Callees: what this declaration calls (transitive, depth 3)
   callees <- queryAllParams db """
     WITH RECURSIVE callees AS (
@@ -1082,12 +1130,13 @@ getDeclarationUsage db moduleName declName = do
   """ [unsafeToForeign moduleName, unsafeToForeign declName]
 
   -- Callers: who calls this declaration (transitive, depth 3)
-  callers <- queryAllParams db """
+  callers <- queryAllParams db ("""
     WITH RECURSIVE callers AS (
       SELECT m.name as module_name, fc.caller_name as decl_name, 1 as hop
       FROM function_calls fc
       JOIN modules m ON fc.caller_module_id = m.id
       WHERE fc.callee_module = ? AND fc.callee_name = ?
+        AND """ <> moduleInScope scope "m" <> """
 
       UNION
 
@@ -1095,7 +1144,7 @@ getDeclarationUsage db moduleName declName = do
       FROM callers c
       JOIN function_calls fc2 ON fc2.callee_module = c.module_name AND fc2.callee_name = c.decl_name
       JOIN modules m2 ON fc2.caller_module_id = m2.id
-      WHERE c.hop < 3
+      WHERE c.hop < 3 AND """ <> moduleInScope scope "m2" <> """
     )
     SELECT DISTINCT 'caller' as direction, c.module_name, c.decl_name, MIN(c.hop) as hop,
            COALESCE(d.kind, 'value') as kind, d.type_signature
@@ -1103,7 +1152,7 @@ getDeclarationUsage db moduleName declName = do
     LEFT JOIN modules m3 ON m3.name = c.module_name
     LEFT JOIN declarations d ON d.module_id = m3.id AND d.name = c.decl_name
     GROUP BY c.module_name, c.decl_name, d.kind, d.type_signature
-  """ [unsafeToForeign moduleName, unsafeToForeign declName]
+  """) [unsafeToForeign moduleName, unsafeToForeign declName]
 
   -- Focus declaration's own type signature
   focusRows <- queryAllParams db """
@@ -1259,9 +1308,9 @@ foreign import buildModuleBlameJson :: Foreign -> Effect (Nullable String)
 -- =============================================================================
 
 -- | Namespace → packages mapping: which packages contribute modules to each namespace
-getNamespacePackages :: Database -> Aff Response
-getNamespacePackages db = do
-  rows <- queryAll db """
+getNamespacePackages :: Database -> CodeScope -> Aff Response
+getNamespacePackages db scope = do
+  rows <- queryAll db ("""
     SELECT
       ns.id as namespace_id,
       pv.id as package_id,
@@ -1271,9 +1320,10 @@ getNamespacePackages db = do
     JOIN modules m ON m.namespace_id = ns.id
     JOIN package_versions pv ON m.package_version_id = pv.id
     WHERE EXISTS (SELECT 1 FROM snapshot_packages sp WHERE sp.package_version_id = pv.id AND sp.snapshot_id IN (SELECT MAX(id) FROM snapshots GROUP BY project_id))
+      AND """ <> moduleInScope scope "m" <> """
     GROUP BY ns.id, pv.id, pv.name
     ORDER BY ns.id, module_count DESC
-  """
+  """)
   let json = buildNamespacePackagesJson rows
   ok' jsonHeaders json
 

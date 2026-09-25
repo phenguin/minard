@@ -20,6 +20,7 @@ import Data.Maybe (Maybe(..))
 import Halogen.HTML as HH
 import Halogen.HTML.Events as HE
 import Halogen.HTML.Properties as HP
+import CE2.Data.CodeScope (CodeScope(..), codeScope)
 import CE2.Scene (Scene(..), isMapScene, isGitScene, isAnatomyScene, isReportScene)
 import CE2.Types (ColorMode(..), RefreshPhase(..))
 import CE2.Component.SceneCoordinator.Pure (ViewMode(..))
@@ -37,12 +38,15 @@ type Row1Actions i =
   { onNavigateTo :: Scene -> i
   , onArmSync :: i
   , onConfirmSync :: i
+  , onToggleCodeScope :: i
   }
 
--- | Global scene shortcuts: Maps, Reports, Anatomy, Git
+-- | Global scene shortcuts (Maps, Domain, Reports, Anatomy, Git) and the
+-- | global code scope toggle.
 renderRow1 :: forall w i. Row1State -> Row1Actions i -> Array (HH.HTML w i)
 renderRow1 state actions =
-  [ navButton "Maps" GalaxyTreemap (isMapScene state.scene)
+  [ codeScopeToggle actions.onToggleCodeScope
+  , navButton "Maps" GalaxyTreemap (isMapScene state.scene)
   , navButton "Domain" DomainLens (state.scene == DomainLens)
   , navButton "Reports" PackageReport (isReportScene state.scene)
   , navButton "Anatomy" ProjectAnatomy (isAnatomyScene state.scene)
@@ -207,6 +211,22 @@ renderRow2 state actions =
       ]
       [ HH.text $ label <> " (" <> hotkey <> ")" ]
 
+
+-- | "Production only" switch. On (the default): every view hides modules of
+-- | test and benchmark components. Off: they are shown, muted. Switching
+-- | reloads the page (CE2.Data.CodeScope).
+codeScopeToggle :: forall w i. i -> HH.HTML w i
+codeScopeToggle onToggle =
+  HH.button
+    [ HE.onClick \_ -> onToggle
+    , HP.style (buttonStyle productionOnly <> " font-weight: 600;")
+    , HP.title
+        if productionOnly then "Test and benchmark code is hidden in every view. Click to show all code."
+        else "All code is shown; test and benchmark modules are muted. Click to hide them."
+    ]
+    [ HH.text $ (if productionOnly then "\x2611" else "\x2610") <> " Production only" ]
+  where
+  productionOnly = codeScope == ProductionCode
 
 -- =============================================================================
 -- Shared
