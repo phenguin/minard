@@ -195,7 +195,7 @@ renderUnconfigured s =
   , HH.p [ HP.style "color: #666; max-width: 640px;" ]
       [ HH.text $ "No domain configuration found ("
           <> fromMaybe "minard-domain.json" s.reason
-          <> "). Add a minard-domain.json to the analyzed repo's root defining concepts (signature-capture, signature-match, module-prefix, instance-of, decl-set) and criticalPaths; this page renders them as capability matrices, concept cards, and explorable call-graph traces." ]
+          <> "). Add a minard-domain.json to the analyzed repo's root (or its dev/ directory) defining concepts (signature-capture, signature-match, module-prefix, instance-of, decl-set) and criticalPaths; this page renders them as capability matrices, concept cards, and explorable call-graph traces." ]
   ]
 
 -- --- Agent profiles (decl-set concepts) --------------------------------------

@@ -5,7 +5,7 @@
 
 The Domain lens turns per-project *domain vocabulary* into first-class
 analytics without touching minard's code: the analyzed repo declares its
-concepts in `<repo>/minard-domain.json`, and the server materializes them
+concepts in `<repo>/minard-domain.json` (or `<repo>/dev/minard-domain.json`), and the server materializes them
 against the loaded database.
 
 ## Config schema
