@@ -192,6 +192,16 @@ and explore. Workspace "packages" are cabal components (`lib:foo`, `exe:bar`,
 attributed by declaration-span containment; git, metrics, topological layers,
 and annotations work exactly as for PureScript.
 
+Each module records the kind of Cabal component that compiles it
+(`modules.component_kind`: `lib`, `exe`, `test`, `bench`, `flib`). Test and
+benchmark modules are non-production code. The header's **Production only**
+switch (on by default, remembered per browser) hides them in every view; when
+it is off they are shown muted. The API side is the `scope` query parameter:
+module, package, namespace, search, call, and domain reads accept
+`?scope=production` (drop test and benchmark modules) or `?scope=all` (the
+default). PureScript workspaces record no component kind, so their modules
+always count as production.
+
 Registry (Hackage + GHC boot) packages are enriched with exposed-module
 lists, license, synopsis, and homepage from the cabal store's `package.db`
 and `ghc-pkg dump --global` — no compilation of dependencies needed.
