@@ -169,6 +169,7 @@ import Control.Parallel (parTraverse)
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
+import Data.String (contains) as String
 import Data.String.CodeUnits as SCU
 import Data.String.Common (joinWith, replaceAll)
 import Data.String.Pattern (Pattern(..), Replacement(..))
@@ -178,6 +179,7 @@ import Foreign.Object (Object)
 import Foreign.Object as Object
 import CE2.Types (SimNode, SimLink, Package)
 import CE2.Data.Loader.Transform as Transform
+import CE2.Data.CodeScope as CodeScope
 
 -- | API base URL for ce-server
 -- | Detected at runtime: "/code" when served behind the edge router, "http://localhost:3000" for local dev
@@ -351,12 +353,22 @@ loadModel = do
     -- Transform to model
     Right $ transformToModel modules packages locMap declarations
 
+-- | GET a JSON resource. Minard API reads carry the page's code scope as the
+-- | `scope` query parameter, so every view sees the same set of modules.
 fetchJson :: String -> Aff (Either String Json)
 fetchJson url = do
-  result <- AW.get ResponseFormat.json url
+  result <- AW.get ResponseFormat.json (withCodeScope url)
   pure $ case result of
     Left err -> Left $ "Fetch error: " <> AW.printError err
     Right response -> Right response.body
+
+-- | Add the page's code scope to a Minard API v2 URL.
+withCodeScope :: String -> String
+withCodeScope url
+  | String.contains (Pattern "/api/v2/") url =
+      url <> (if String.contains (Pattern "?") url then "&" else "?")
+        <> "scope=" <> CodeScope.scopeParam CodeScope.codeScope
+  | otherwise = url
 
 mapLeft :: forall a b c. (a -> c) -> Either a b -> Either c b
 mapLeft f (Left a) = Left (f a)
@@ -994,15 +1006,7 @@ type V2Module =
   }
 
 -- | Module in list response
-type V2ModuleListItem =
-  { id :: Int
-  , name :: String
-  , path :: Maybe String
-  , loc :: Maybe Int
-  , package :: { id :: Int, name :: String, version :: String, source :: String }
-  , namespacePath :: Maybe String
-  , declarationCount :: Int
-  }
+type V2ModuleListItem = Transform.V2ModuleListItem
 
 -- | Superclass info for type class declarations
 type V2Superclass =
@@ -1600,6 +1604,7 @@ type UnifiedSearchResult =
   , kind :: Maybe String
   , typeSignature :: Maybe String
   , moduleName :: Maybe String
+  , componentKind :: Maybe String  -- module kind for module and declaration hits
   , packageName :: String
   , packageVersion :: String
   }
@@ -2155,7 +2160,9 @@ type DomainDeclInfo =
 type DomainChildDecl = { name :: String, kind :: String, sig :: Maybe String, doc :: Maybe String }
 
 type DomainCallRef =
-  { moduleName :: String, name :: String, n :: Int, sig :: Maybe String, internal :: Boolean }
+  { moduleName :: String, name :: String, n :: Int, sig :: Maybe String, internal :: Boolean
+  , componentKind :: Maybe String  -- set on callers only
+  }
 
 type DomainDeclSetEntry =
   { label :: String, moduleName :: String, name :: String, kind :: Maybe String

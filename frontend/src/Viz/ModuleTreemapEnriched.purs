@@ -56,6 +56,7 @@ import DataViz.Layout.Hierarchy.Types (ValuedNode(..))
 import DataViz.Layout.Hierarchy.Treemap (TreemapNode(..), treemap, defaultTreemapConfig, squarify, phi)
 import DataViz.Layout.Hierarchy.Pack (packSiblingsMap)
 
+import CE2.Data.CodeScope (isNonProduction)
 import CE2.Data.Loader (V2ModuleListItem, V2ModuleImports, V2Declaration, V2ChildDeclaration, V2FunctionCall, GitStatusData, ModuleStructuralComplexity)
 import CE2.Types (ColorMode(..), GitFileStatus(..), gitStatusColor, PackageReachability, PackageClusters, PackagePurity, ReachabilityStatus(..), getModuleReachability)
 import CE2.Viz.DeclarationArcDiagram (isEffectful) as ArcDiagram
@@ -128,6 +129,7 @@ type DeclarationCircle =
 type EnrichedModuleData =
   { name :: String
   , shortName :: String
+  , nonProduction :: Boolean  -- Test or benchmark module (shown muted)
   , loc :: Int
   , declarationCount :: Int
   , x :: Number
@@ -139,6 +141,10 @@ type EnrichedModuleData =
   , declarations :: Array DeclarationCircle  -- Individual declaration bubbles
   , packRadius :: Number                      -- Enclosing radius of the bubble pack
   }
+
+-- | Opacity of a test or benchmark module cell.
+nonProductionOpacity :: String
+nonProductionOpacity = "0.35"
 
 -- | Get git status for a module by name
 getModuleGitStatus :: Maybe GitStatusData -> String -> GitFileStatus
@@ -373,6 +379,7 @@ computeModulePositions config modules =
       , name: config.packageName
       , path: Nothing
       , loc: Nothing
+      , componentKind: Nothing
       , package: { id: 0, name: config.packageName, version: "", source: "workspace" }
       , namespacePath: Nothing
       , declarationCount: 0
@@ -494,6 +501,7 @@ enrichModuleData pm importMap importedByMap declarationsMap callsTo calledByMap 
   in
     { name: pm.mod.name
     , shortName: shortModuleName pm.mod.name
+    , nonProduction: isNonProduction pm.mod.componentKind
     , loc: fromMaybe pm.mod.declarationCount pm.mod.loc
     , declarationCount: Array.length moduleDecls
     , x: pm.x
@@ -877,6 +885,8 @@ enrichedModuleCell config m =
         [ thunkedStr "transform" ("translate(" <> show m.x <> "," <> show m.y <> ")")
         , staticStr "class" "treemap-module-enriched"
         , staticStr "cursor" "pointer"
+        -- Test and benchmark modules (visible only when all code is shown)
+        , thunkedStr "opacity" (if m.nonProduction then nonProductionOpacity else "1")
         ]
         [ -- Module rectangle (background color based on git status)
           elem Rect

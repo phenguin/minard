@@ -11,6 +11,7 @@ import Halogen.HTML as HH
 import Halogen.HTML.Events as HE
 import Halogen.HTML.Properties as HP
 import Web.UIEvent.KeyboardEvent (KeyboardEvent)
+import CE2.Component.NonProductionBadge as NonProductionBadge
 import CE2.Data.Loader as Loader
 
 type SearchState =
@@ -99,6 +100,7 @@ renderDropdown state actions =
             , HH.span
                 [ HP.style "opacity: 0.5; font-size: 10px;" ]
                 [ HH.text contextText ]
+            , NonProductionBadge.render result.componentKind
             ]
         , if typeSigSnippet /= ""
             then HH.div
