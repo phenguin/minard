@@ -311,6 +311,7 @@ fn parse_purs_file(path: &Path, package_id: i64, id_gen: &IdGenerator) -> Option
             .map(|s| s.to_string()),
         comments: None,
         loc: Some(loc),
+        component_kind: None,
     };
 
     // Extract top-level declarations (simplified parsing)

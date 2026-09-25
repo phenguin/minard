@@ -102,6 +102,43 @@ pub struct ModuleNamespace {
     pub is_leaf: bool,
 }
 
+/// The kind of Cabal component that compiles a module. Test and benchmark
+/// components are non-production code; the server can filter them out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComponentKind {
+    Lib,
+    Exe,
+    Test,
+    Bench,
+    Flib,
+}
+
+impl ComponentKind {
+    /// Parse the prefix of a Cabal component name (`lib`, `exe`, `test`,
+    /// `bench`, `flib`). Other prefixes, such as `setup`, are not code units.
+    pub fn from_cabal_prefix(prefix: &str) -> Option<Self> {
+        match prefix {
+            "lib" => Some(ComponentKind::Lib),
+            "exe" => Some(ComponentKind::Exe),
+            "test" => Some(ComponentKind::Test),
+            "bench" => Some(ComponentKind::Bench),
+            "flib" => Some(ComponentKind::Flib),
+            _ => None,
+        }
+    }
+
+    /// The value stored in `modules.component_kind`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ComponentKind::Lib => "lib",
+            ComponentKind::Exe => "exe",
+            ComponentKind::Test => "test",
+            ComponentKind::Bench => "bench",
+            ComponentKind::Flib => "flib",
+        }
+    }
+}
+
 /// A module within a package version
 #[derive(Debug, Clone)]
 pub struct Module {
@@ -112,6 +149,9 @@ pub struct Module {
     pub path: Option<String>,
     pub comments: Option<String>,
     pub loc: Option<i32>,
+    /// Component that compiles the module. `None` when the backend does not
+    /// know it (PureScript workspaces).
+    pub component_kind: Option<ComponentKind>,
 }
 
 /// A top-level declaration in a module
