@@ -353,6 +353,26 @@ IMPORT_COUNT=$(echo "$IMPORTS" | json_field "['count']")
 assert_not_empty "$IMPORT_COUNT" "GET /all-imports returns bulk data (count=$IMPORT_COUNT)"
 
 # =============================================================================
+# 7. Code Scope
+# =============================================================================
+
+printf "\n\033[1m— Code Scope —\033[0m\n"
+
+# The self-scan is PureScript, whose modules have no component kind (NULL),
+# and unknown kinds count as production: the scope must keep every module.
+PROD_MOD_COUNT=$(curl -sf "$BASE/api/v2/modules?scope=production" | json_field "['count']")
+assert_eq "$PROD_MOD_COUNT" "$MOD_COUNT" "scope=production keeps modules of unknown component kind"
+
+ALL_MOD_COUNT=$(curl -sf "$BASE/api/v2/modules?scope=all" | json_field "['count']")
+assert_eq "$ALL_MOD_COUNT" "$MOD_COUNT" "scope=all equals the unscoped listing"
+
+HAS_KIND=$(curl -sf "$BASE/api/v2/modules/$FIRST_MOD_ID" | python3 -c "import sys,json; print('componentKind' in json.load(sys.stdin))")
+assert_eq "$HAS_KIND" "True" "GET /modules/:id exposes componentKind"
+
+BAD_SCOPE=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/v2/modules?scope=tests")
+assert_eq "$BAD_SCOPE" "400" "Unknown scope value returns 400"
+
+# =============================================================================
 # Summary
 # =============================================================================
 

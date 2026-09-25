@@ -12,9 +12,12 @@ import Effect.Aff (Aff)
 import HTTPurple (Response, ok')
 import HTTPurple.Headers (ResponseHeaders, headers)
 
-foreign import getDomainSummaryJson_ :: Database -> Effect (Promise String)
-foreign import getDomainDeclJson_ :: Database -> String -> String -> Effect (Promise String)
-foreign import getDomainOrientationJson_ :: Database -> Effect (Promise String)
+import API.Scope (CodeScope, moduleInScope, productionModule)
+
+-- | The `String -> String` arguments are SQL predicates over a modules alias.
+foreign import getDomainSummaryJson_ :: Database -> (String -> String) -> Effect (Promise String)
+foreign import getDomainDeclJson_ :: Database -> (String -> String) -> String -> String -> Effect (Promise String)
+foreign import getDomainOrientationJson_ :: Database -> (String -> String) -> Effect (Promise String)
 
 jsonHeaders :: ResponseHeaders
 jsonHeaders = headers
@@ -22,23 +25,26 @@ jsonHeaders = headers
   , "Access-Control-Allow-Origin": "*"
   }
 
--- | GET /api/v2/domain/summary
-getDomainSummary :: Database -> Aff Response
-getDomainSummary db = do
-  json <- toAffE (getDomainSummaryJson_ db)
+-- | GET /api/v2/domain/summary — concepts and critical paths over the
+-- | workspace modules in the code scope.
+getDomainSummary :: Database -> CodeScope -> Aff Response
+getDomainSummary db scope = do
+  json <- toAffE (getDomainSummaryJson_ db (moduleInScope scope))
   ok' jsonHeaders json
 
 -- | GET /api/v2/domain/decl?name=N[&module=M] — explorer node detail:
 -- | declaration + children (fields/constructors) + callers + callees.
--- | Empty module string means "resolve by unique name".
-getDomainDecl :: Database -> String -> String -> Aff Response
-getDomainDecl db moduleName declName = do
-  json <- toAffE (getDomainDeclJson_ db moduleName declName)
+-- | Empty module string means "resolve by unique name". Callers are limited
+-- | to the code scope.
+getDomainDecl :: Database -> CodeScope -> String -> String -> Aff Response
+getDomainDecl db scope moduleName declName = do
+  json <- toAffE (getDomainDeclJson_ db (moduleInScope scope) moduleName declName)
   ok' jsonHeaders json
 
 -- | GET /api/v2/domain/orientation — computed "what matters here":
--- | core modules, key interfaces, key types, periphery.
+-- | core modules, key interfaces, key types, periphery. It always ranks
+-- | production code, whatever the requested scope.
 getDomainOrientation :: Database -> Aff Response
 getDomainOrientation db = do
-  json <- toAffE (getDomainOrientationJson_ db)
+  json <- toAffE (getDomainOrientationJson_ db productionModule)
   ok' jsonHeaders json
