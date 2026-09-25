@@ -1,5 +1,6 @@
 // Domain lens: per-project concept analytics driven by a config file in the
-// analyzed repo (<repo>/minard-domain.json). Concept kinds:
+// analyzed repo (<repo>/minard-domain.json or <repo>/dev/minard-domain.json).
+// Concept kinds:
 //   signature-capture — regex with ONE capture group over type signatures,
 //                       aggregated as a module × symbol matrix
 //   signature-match   — regex over type signatures (per-module counts + tops)
@@ -11,6 +12,19 @@
 
 import { existsSync, readFileSync } from 'fs';
 import { resolve } from 'path';
+
+// Where a repo keeps its domain config: the root, or dev/ for repos that keep
+// development tooling there. The root file wins when both exist.
+const DOMAIN_CONFIG_LOCATIONS = ['minard-domain.json', 'dev/minard-domain.json'];
+
+const domainConfigPath = (repoPath) =>
+  DOMAIN_CONFIG_LOCATIONS.map((location) => resolve(repoPath, location)).find((path) => existsSync(path));
+
+const readDomainConfig = (repoPath) => {
+  const path = domainConfigPath(repoPath);
+  if (!path) throw new Error('no domain config');
+  return JSON.parse(readFileSync(path, 'utf8'));
+};
 
 const q = (db, sql, params = []) =>
   new Promise((res, rej) =>
@@ -36,19 +50,19 @@ async function getDomainSummary(db) {
     ? process.cwd().replace(/\/server$/, '')
     : proj[0].repo_path;
 
-  const cfgPath = resolve(repoPath, 'minard-domain.json');
-  if (!existsSync(cfgPath)) {
+  const cfgPath = domainConfigPath(repoPath);
+  if (!cfgPath) {
     return JSON.stringify({
       configured: false,
-      reason: 'no minard-domain.json found in ' + repoPath,
-      configPath: cfgPath, concepts: [], criticalPaths: []
+      reason: 'no ' + DOMAIN_CONFIG_LOCATIONS.join(' or ') + ' found in ' + repoPath,
+      configPath: resolve(repoPath, DOMAIN_CONFIG_LOCATIONS[0]), concepts: [], criticalPaths: []
     });
   }
   let cfg;
   try {
     cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
   } catch (e) {
-    return JSON.stringify({ configured: false, reason: 'minard-domain.json: ' + e.message, concepts: [], criticalPaths: [] });
+    return JSON.stringify({ configured: false, reason: cfgPath + ': ' + e.message, concepts: [], criticalPaths: [] });
   }
 
   // Workspace scope: this project's latest snapshot's workspace packages.
@@ -305,7 +319,7 @@ async function getDomainDecl(db, moduleName, declName) {
   try {
     const repoPath = proj[0].repo_path === '.' || !proj[0].repo_path
       ? process.cwd().replace(/\/server$/, '') : proj[0].repo_path;
-    const cfg = JSON.parse(readFileSync(resolve(repoPath, 'minard-domain.json'), 'utf8'));
+    const cfg = readDomainConfig(repoPath);
     const capture = (cfg.concepts || []).find((c) => c.kind === 'signature-capture');
     if (capture) chipRe = new RegExp(capture.pattern, 'g');
   } catch (_e) { /* no config, no chips */ }
@@ -556,7 +570,7 @@ async function getDomainOrientation(db) {
   try {
     const repoPathRow = await q(db, "SELECT COALESCE(repo_path, '.') AS rp FROM projects WHERE id = " + projectId);
     const rp = repoPathRow[0].rp === '.' ? process.cwd().replace(/\/server$/, '') : repoPathRow[0].rp;
-    const cfg = JSON.parse(readFileSync(resolve(rp, 'minard-domain.json'), 'utf8'));
+    const cfg = readDomainConfig(rp);
     const layers = (cfg.orientation && cfg.orientation.layers) || [];
     if (layers.length) {
       const mods = await q(db, `
@@ -600,7 +614,7 @@ async function getDomainOrientation(db) {
   try {
     const repoPathRow2 = await q(db, "SELECT COALESCE(repo_path, '.') AS rp FROM projects WHERE id = " + projectId);
     const rp2 = repoPathRow2[0].rp === '.' ? process.cwd().replace(/\/server$/, '') : repoPathRow2[0].rp;
-    const cfg2 = JSON.parse(readFileSync(resolve(rp2, 'minard-domain.json'), 'utf8'));
+    const cfg2 = readDomainConfig(rp2);
     const ls = (cfg2.orientation && cfg2.orientation.layers) || [];
     if (ls.length) topLayerPrefixes = ls[0].prefixes || [];
   } catch (_e) { /* no config */ }
